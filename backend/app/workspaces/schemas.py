@@ -22,7 +22,7 @@ def _sorted_unique(days: list[int]) -> list[int]:
 
 
 WorkingDays = Annotated[list[Weekday], Field(min_length=1, max_length=7), AfterValidator(_sorted_unique)]
-Role = Literal["owner", "member", "viewer"]
+Role = Literal["admin", "manager", "member", "viewer"]
 
 
 class WorkspaceCreate(BaseModel):
@@ -32,7 +32,7 @@ class WorkspaceCreate(BaseModel):
 
 
 class WorkspaceUpdate(BaseModel):
-    """Owner-only settings. Send only the fields you want to change."""
+    """Admin-only settings. Send only the fields you want to change."""
 
     name: Name | None = None
     slug: Slug | None = None

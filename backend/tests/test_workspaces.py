@@ -19,7 +19,7 @@ def client():
 
 @pytest.fixture
 def make_user(client):
-    """Sign up users; returns auth headers. Cleans up workspaces first (last-owner trigger), then users."""
+    """Sign up users; returns auth headers. Cleans up workspaces first (last-admin trigger), then users."""
     emails: list[str] = []
 
     def _make(name="Sara Khan"):
@@ -58,13 +58,13 @@ def join(client, ws_id, role, make_user):
 
 # ---------- create ----------
 
-def test_create_makes_caller_owner_and_logs(client, make_user):
+def test_create_makes_caller_admin_and_logs(client, make_user):
     h = make_user()
     r = create_ws(client, h, name="  Acme Studio ", working_days=[5, 1, 3, 3])
     assert r.status_code == 201
     ws = r.json()
     assert ws["name"] == "Acme Studio"
-    assert ws["role"] == "owner"
+    assert ws["role"] == "admin"
     assert ws["working_days"] == [1, 3, 5]  # sorted, duplicates removed
     assert ws["hours_per_day"] == 8
 
@@ -113,9 +113,9 @@ def test_outsider_gets_404(client, make_user):
     assert client.get("/api/workspaces", headers=outsider).json() == []
 
 
-def test_member_and_viewer_can_read(client, make_user):
+def test_other_roles_can_read(client, make_user):
     ws = create_ws(client, make_user()).json()
-    for role in ("member", "viewer"):
+    for role in ("manager", "member", "viewer"):
         h = join(client, ws["id"], role, make_user)
         r = client.get(f"/api/workspaces/{ws['id']}", headers=h)
         assert r.status_code == 200 and r.json()["role"] == role
@@ -124,7 +124,7 @@ def test_member_and_viewer_can_read(client, make_user):
 
 # ---------- update settings ----------
 
-def test_owner_updates_working_days_and_logs_change(client, make_user):
+def test_admin_updates_working_days_and_logs_change(client, make_user):
     h = make_user()
     ws = create_ws(client, h).json()
     r = client.patch(f"/api/workspaces/{ws['id']}", json={"working_days": [7, 1, 2, 3, 4]}, headers=h)
@@ -159,14 +159,55 @@ def test_update_rejects_empty_working_days(client, make_user):
     assert client.patch(f"/api/workspaces/{ws['id']}", json={"working_days": []}, headers=h).status_code == 422
 
 
-@pytest.mark.parametrize("role", ["member", "viewer"])
-def test_non_owners_cannot_change_settings(client, make_user, role):
-    ws = create_ws(client, make_user()).json()
-    h = join(client, ws["id"], role, make_user)
+# ---------- role checks on every settings route ----------
+
+@pytest.fixture
+def settings_writes(client, make_user):
+    """A workspace with one holiday, every settings write on it, and a check that none got through."""
+    admin = make_user()
+    ws = create_ws(client, admin).json()
     url = f"/api/workspaces/{ws['id']}"
-    assert client.patch(url, json={"working_days": [1]}, headers=h).status_code == 403
-    assert client.post(f"{url}/holidays", json={"date": "2026-12-25", "name": "Christmas"},
-                       headers=h).status_code == 403
+    holiday = client.post(f"{url}/holidays", json={"date": "2026-12-25", "name": "Christmas"}, headers=admin).json()
+
+    def check_unchanged():
+        assert client.get(url, headers=admin).json() == ws
+        assert client.get(f"{url}/holidays", headers=admin).json() == [holiday]
+
+    return ws["id"], [
+        ("PATCH", url, {"working_days": [1]}),
+        ("POST", f"{url}/holidays", {"date": "2026-01-01", "name": "New Year"}),
+        ("DELETE", f"{url}/holidays/{holiday['id']}", None),
+    ], check_unchanged
+
+
+@pytest.mark.parametrize("role", ["manager", "member", "viewer"])
+def test_non_admins_cannot_change_settings(client, make_user, settings_writes, role):
+    ws_id, writes, check_unchanged = settings_writes
+    h = join(client, ws_id, role, make_user)
+    for method, url, body in writes:
+        r = client.request(method, url, json=body, headers=h)
+        assert r.status_code == 403, (method, url, r.status_code)
+    check_unchanged()
+
+
+def test_outsiders_get_404_on_every_settings_write(client, make_user, settings_writes):
+    _, writes, check_unchanged = settings_writes
+    outsider = make_user("Outsider")
+    for method, url, body in writes:
+        r = client.request(method, url, json=body, headers=outsider)
+        assert r.status_code == 404, (method, url, r.status_code)
+    check_unchanged()
+
+
+def test_every_route_requires_login(client, settings_writes):
+    ws_id, writes, check_unchanged = settings_writes
+    reads = [("GET", path, None) for path in (
+        "/api/workspaces", f"/api/workspaces/{ws_id}", f"/api/workspaces/{ws_id}/holidays")]
+    create = ("POST", "/api/workspaces", {"name": "A", "slug": slug()})
+    for method, url, body in [*reads, create, *writes]:
+        r = client.request(method, url, json=body)
+        assert r.status_code == 401, (method, url, r.status_code)
+    check_unchanged()
 
 
 # ---------- holidays ----------

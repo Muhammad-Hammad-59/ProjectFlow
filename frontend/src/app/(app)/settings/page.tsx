@@ -1,6 +1,6 @@
 "use client";
 
-// Workspace settings: name, address (slug), working days and holidays. Owners edit; others read.
+// Workspace settings: name, address (slug), working days and holidays. Admins edit; others read.
 
 import { CalendarOff, Lock, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -25,21 +25,21 @@ import {
 
 export default function SettingsPage() {
   const ws = useWorkspace();
-  const isOwner = ws.role === "owner";
+  const isAdmin = ws.role === "admin";
 
   return (
     <>
       <PageHeader title="Workspace settings" description="Name, working days and holidays for this workspace." />
-      {!isOwner && (
+      {!isAdmin && (
         <div role="note" className="flex items-center gap-2.5 rounded-lg bg-subtle px-3.5 py-3 text-sm text-muted-foreground">
           <Lock aria-hidden="true" className="size-4 shrink-0" />
-          Only workspace owners can change these settings. You can see them.
+          Only workspace admins can change these settings. You can see them.
         </div>
       )}
       {/* key: reset the forms when another workspace is selected */}
       <div key={ws.id} className="grid max-w-3xl gap-6">
-        <GeneralSection ws={ws} canEdit={isOwner} />
-        <HolidaysSection ws={ws} canEdit={isOwner} />
+        <GeneralSection ws={ws} canEdit={isAdmin} />
+        <HolidaysSection ws={ws} canEdit={isAdmin} />
       </div>
     </>
   );

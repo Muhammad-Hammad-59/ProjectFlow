@@ -26,9 +26,9 @@ from app.team.schemas import (
 from app.workspaces import service as workspaces_service
 from app.workspaces.schemas import Role, WorkspaceOut
 
-# The keep_one_owner trigger raises with this constraint name when the last owner
+# The keep_one_admin trigger raises with this constraint name when the last admin
 # would leave or be demoted.
-LAST_OWNER = {"memberships_last_owner": "A workspace must keep at least one owner."}
+LAST_ADMIN = {"memberships_last_admin": "Add another admin first."}
 ALREADY_MEMBER = "You are already a member of this workspace"
 
 
@@ -60,7 +60,7 @@ def change_role(db: Session, actor: User, ws_id: uuid.UUID, user_id: uuid.UUID, 
     if m.role != role:
         old = m.role
         m.role = role
-        flush_or_conflict(db, LAST_OWNER)
+        flush_or_conflict(db, LAST_ADMIN)
         log_activity(db, ws_id, actor, "membership", user_id, "updated", {"role": {"old": old, "new": role}})
     return _member_out(m, db.get(User, user_id))
 
@@ -69,12 +69,12 @@ def remove_member(db: Session, actor: User, ws_id: uuid.UUID, user_id: uuid.UUID
     m = _membership_or_404(db, ws_id, user_id)
     role = m.role
     db.delete(m)
-    flush_or_conflict(db, LAST_OWNER)
+    flush_or_conflict(db, LAST_ADMIN)
     # Tasks they owned become unassigned (tasks_owner_fkey is ON DELETE SET NULL).
     log_activity(db, ws_id, actor, "membership", user_id, "deleted", {"role": role})
 
 
-# ---------- invitations (owner side) ----------
+# ---------- invitations (admin side) ----------
 
 def _status(inv: Invitation, now: datetime) -> InviteStatus:
     if inv.accepted_at is not None:

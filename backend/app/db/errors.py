@@ -1,6 +1,6 @@
 """Turn database constraint errors into clear HTTP errors.
 
-Business rules live in the database (unique slugs, one owner minimum, no loops).
+Business rules live in the database (unique slugs, one admin minimum, no loops).
 Services flush through `flush_or_conflict` so a broken rule becomes a 409 with a
 readable message instead of a 500.
 """

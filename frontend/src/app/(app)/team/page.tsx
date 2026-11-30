@@ -1,6 +1,6 @@
 "use client";
 
-// Team page: members and roles for everyone; owners also manage roles and invitations.
+// Team page: members and roles for everyone; admins also manage roles and invitations.
 
 import { Mail, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -18,6 +18,7 @@ import {
   ROLES,
   ROLE_LABEL,
   expiresIn,
+  roleWithArticle,
   shortDate,
   teamApi,
   type Invitation,
@@ -30,7 +31,7 @@ import type { Role } from "@/lib/workspace";
 export default function TeamPage() {
   const ws = useWorkspace();
   const { user, upsertWorkspace } = useAuth();
-  const isOwner = ws.role === "owner";
+  const isAdmin = ws.role === "admin";
 
   const [members, setMembers] = useState<Member[] | null>(null);
   const [invites, setInvites] = useState<Invitation[]>([]);
@@ -43,14 +44,14 @@ export default function TeamPage() {
     try {
       const [m, i] = await Promise.all([
         teamApi.members(ws.id),
-        isOwner ? teamApi.invitations(ws.id) : Promise.resolve([]),
+        isAdmin ? teamApi.invitations(ws.id) : Promise.resolve([]),
       ]);
       setMembers(m);
       setInvites(i);
     } catch (err) {
       setLoadError(errorMessage(err));
     }
-  }, [ws.id, isOwner]);
+  }, [ws.id, isAdmin]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on mount / workspace change
@@ -64,10 +65,10 @@ export default function TeamPage() {
   function askRoleChange(m: Member, role: Role) {
     const self = m.user_id === user.id;
     setConfirm({
-      title: `Make ${self ? "yourself" : m.full_name} ${ROLE_LABEL[role].toLowerCase()}?`,
+      title: `Make ${self ? "yourself" : m.full_name} ${roleWithArticle(role)}?`,
       body: self
-        ? `You will become a ${ROLE_LABEL[role].toLowerCase()} in ${ws.name}. Another owner would have to change it back.`
-        : `${m.full_name} will be a ${ROLE_LABEL[role].toLowerCase()} in ${ws.name}.`,
+        ? `You will become ${roleWithArticle(role)} in ${ws.name}. Another admin would have to change it back.`
+        : `${m.full_name} will be ${roleWithArticle(role)} in ${ws.name}.`,
       confirmLabel: "Change role",
       run: async () => {
         const updated = await teamApi.changeRole(ws.id, m.user_id, role);
@@ -120,7 +121,7 @@ export default function TeamPage() {
         title="Team"
         description={`People in ${ws.name} and what they can do.`}
         actions={
-          isOwner && (
+          isAdmin && (
             <Button onClick={() => openInvite()}>
               <Plus />
               Invite people
@@ -151,7 +152,7 @@ export default function TeamPage() {
                       <span className="block truncate text-xs text-muted-foreground md:hidden">{m.email}</span>
                     </span>
                     <span className="hidden truncate text-muted-foreground md:block">{m.email}</span>
-                    {isOwner ? (
+                    {isAdmin ? (
                       <select
                         aria-label={`Role for ${m.full_name}`}
                         value={m.role}
@@ -163,14 +164,14 @@ export default function TeamPage() {
                         ))}
                       </select>
                     ) : (
-                      <Badge variant={m.role === "owner" ? "brand" : "outline"} className="justify-self-start">
+                      <Badge variant={m.role === "admin" ? "brand" : "outline"} className="justify-self-start">
                         {ROLE_LABEL[m.role]}
                       </Badge>
                     )}
                     <span className="col-span-2 col-start-2 text-xs text-muted-foreground md:col-span-1 md:col-start-auto">
                       Joined {shortDate(m.joined_at)}
                     </span>
-                    {isOwner && !self ? (
+                    {isAdmin && !self ? (
                       <Button
                         variant="ghost"
                         size="icon-sm"
@@ -190,7 +191,7 @@ export default function TeamPage() {
           )}
         </Panel>
 
-        {isOwner && (
+        {isAdmin && (
           <Panel title={`Pending invites (${invites.length})`}>
             {invites.length === 0 ? (
               <p className="px-5 py-4 text-muted-foreground">No pending invites.</p>
@@ -224,10 +225,12 @@ export default function TeamPage() {
 
         <Panel title="What each role can do">
           <dl className="grid gap-x-6 gap-y-2 px-5 py-4 sm:grid-cols-[6rem_1fr]">
-            <dt className="font-medium">Owner</dt>
+            <dt className="font-medium">Admin</dt>
             <dd className="text-muted-foreground">Everything, plus team, roles and workspace settings</dd>
+            <dt className="font-medium">Manager</dt>
+            <dd className="text-muted-foreground">Edit, archive and restore assigned projects; work on tasks; comment</dd>
             <dt className="font-medium">Member</dt>
-            <dd className="text-muted-foreground">Create and edit projects, tasks and links; comment</dd>
+            <dd className="text-muted-foreground">Create and edit tasks and links; comment</dd>
             <dt className="font-medium">Viewer</dt>
             <dd className="text-muted-foreground">Read only</dd>
           </dl>

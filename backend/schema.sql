@@ -111,33 +111,40 @@ CREATE TABLE memberships (
     joined_at     timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT memberships_pkey PRIMARY KEY (workspace_id, user_id),
-    CONSTRAINT memberships_role_valid CHECK (role IN ('owner', 'member', 'viewer'))
+    CONSTRAINT memberships_role_valid CHECK (role IN ('admin', 'manager', 'member', 'viewer'))
 );
 CREATE INDEX memberships_user_idx ON memberships (user_id);
 
--- A workspace must always keep at least one owner (unless the workspace
+-- A workspace must always keep at least one admin (unless the workspace
 -- itself is being deleted).
-CREATE OR REPLACE FUNCTION keep_one_owner() RETURNS trigger
+CREATE OR REPLACE FUNCTION keep_one_admin() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    IF OLD.role = 'owner'
-       AND (TG_OP = 'DELETE' OR NEW.role <> 'owner')
-       AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id = OLD.workspace_id)
-       AND NOT EXISTS (
+    IF OLD.role = 'admin' AND (TG_OP = 'DELETE' OR NEW.role <> 'admin') THEN
+        -- Two transactions could each remove a different admin without seeing
+        -- the other's change. Locking the workspace makes the second one wait.
+        PERFORM 1 FROM workspaces w WHERE w.id = OLD.workspace_id FOR NO KEY UPDATE;
+        IF NOT FOUND THEN
+            RETURN NULL;  -- the whole workspace is being deleted
+        END IF;
+        -- Must be a separate statement: it gets a new snapshot after the wait,
+        -- so it sees what the other transaction committed.
+        IF NOT EXISTS (
             SELECT 1 FROM memberships m
              WHERE m.workspace_id = OLD.workspace_id
-               AND m.role = 'owner'
+               AND m.role = 'admin'
                AND m.user_id <> OLD.user_id)
-    THEN
-        RAISE EXCEPTION 'workspace % must keep at least one owner', OLD.workspace_id
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'memberships_last_owner';
+        THEN
+            RAISE EXCEPTION 'workspace % must keep at least one admin', OLD.workspace_id
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'memberships_last_admin';
+        END IF;
     END IF;
     RETURN NULL;
 END;
 $$;
-CREATE TRIGGER memberships_keep_one_owner
+CREATE TRIGGER memberships_keep_one_admin
     AFTER UPDATE OF role OR DELETE ON memberships
-    FOR EACH ROW EXECUTE FUNCTION keep_one_owner();
+    FOR EACH ROW EXECUTE FUNCTION keep_one_admin();
 
 CREATE TABLE invitations (
     id            uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -152,7 +159,7 @@ CREATE TABLE invitations (
     revoked_at    timestamptz,
     created_at    timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT invitations_token_hash_key UNIQUE (token_hash),
-    CONSTRAINT invitations_role_valid CHECK (role IN ('owner', 'member', 'viewer')),
+    CONSTRAINT invitations_role_valid CHECK (role IN ('admin', 'manager', 'member', 'viewer')),
     CONSTRAINT invitations_single_outcome CHECK (accepted_at IS NULL OR revoked_at IS NULL)
 );
 -- At most one open invitation per email per workspace. The service revokes

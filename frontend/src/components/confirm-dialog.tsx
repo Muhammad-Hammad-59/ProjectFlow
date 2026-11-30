@@ -24,7 +24,7 @@ export interface ConfirmRequest {
   run: () => Promise<void>;
 }
 
-/** "Are you sure?" dialog. Shows the server's error (e.g. last owner) inside it. */
+/** "Are you sure?" dialog. Shows the server's error (e.g. last admin) inside it. */
 export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | null; onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);

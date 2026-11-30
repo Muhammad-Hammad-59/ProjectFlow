@@ -3,6 +3,7 @@
 """
 import os
 import threading
+import time
 import uuid
 
 import psycopg
@@ -29,10 +30,10 @@ def make_user(conn, name="Sara"):
                f"{uuid.uuid4().hex[:8]}@acme.test", name)[0]
 
 
-def make_workspace(conn, owner):
+def make_workspace(conn, admin):
     ws = one(conn, "INSERT INTO workspaces (name, slug, created_by) VALUES ('Acme', %s, %s) RETURNING id",
-             "acme-" + uuid.uuid4().hex[:8], owner)[0]
-    conn.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, 'owner')", (ws, owner))
+             "acme-" + uuid.uuid4().hex[:8], admin)[0]
+    conn.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, 'admin')", (ws, admin))
     return ws
 
 
@@ -58,10 +59,10 @@ def link(conn, project, a, b):
 
 @pytest.fixture
 def world(db):
-    owner = make_user(db)
-    ws = make_workspace(db, owner)
+    admin = make_user(db)
+    ws = make_workspace(db, admin)
     project = make_project(db, ws)
-    return db, owner, ws, project
+    return db, admin, ws, project
 
 
 # ---------- dependencies ----------
@@ -111,8 +112,8 @@ def test_diamond_is_allowed(world):
 
 def test_concurrent_opposite_links_cannot_both_commit():
     setup = psycopg.connect(DSN, autocommit=True)
-    owner = make_user(setup)
-    ws = make_workspace(setup, owner)
+    admin = make_user(setup)
+    ws = make_workspace(setup, admin)
     p = make_project(setup, ws, "RACE")
     a, b = make_task(setup, ws, p, "A"), make_task(setup, ws, p, "B")
     results, barrier = [], threading.Barrier(2)
@@ -137,7 +138,7 @@ def test_concurrent_opposite_links_cannot_both_commit():
         t.join()
     assert sorted(results) == ["loop", "ok"]
     setup.execute("DELETE FROM workspaces WHERE id = %s", (ws,))
-    setup.execute("DELETE FROM users WHERE id = %s", (owner,))
+    setup.execute("DELETE FROM users WHERE id = %s", (admin,))
     setup.close()
 
 
@@ -161,8 +162,8 @@ def test_removing_member_unassigns_tasks(world):
 
 
 def test_task_cannot_point_at_other_workspace_project(world):
-    db, owner, _ws, p = world
-    ws2 = make_workspace(db, owner)
+    db, admin, _ws, p = world
+    ws2 = make_workspace(db, admin)
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         make_task(db, ws2, p, "A")
 
@@ -213,17 +214,103 @@ def test_updated_at_moves(world):
 
 # ---------- workspace ----------
 
-def test_last_owner_cannot_leave_or_be_demoted(world):
-    db, owner, ws, _ = world
-    with pytest.raises(psycopg.errors.CheckViolation):
-        db.execute("UPDATE memberships SET role = 'member' WHERE workspace_id = %s AND user_id = %s", (ws, owner))
+DEMOTE = "UPDATE memberships SET role = 'member' WHERE workspace_id = %s AND user_id = %s"
+REMOVE = "DELETE FROM memberships WHERE workspace_id = %s AND user_id = %s"
 
 
-def test_last_owner_can_leave_after_second_owner(world):
-    db, owner, ws, _ = world
-    other = make_user(db, "Omar")
-    db.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, 'owner')", (ws, other))
-    db.execute("DELETE FROM memberships WHERE workspace_id = %s AND user_id = %s", (ws, owner))
+def add_member(conn, ws, user, role):
+    conn.execute("INSERT INTO memberships (workspace_id, user_id, role) VALUES (%s, %s, %s)", (ws, user, role))
+
+
+def add_invite(conn, ws, role):
+    key = uuid.uuid4().hex
+    conn.execute("INSERT INTO invitations (workspace_id, email, role, token_hash, expires_at) "
+                 "VALUES (%s, %s, %s, %s, now() + interval '7 days')", (ws, f"{key}@acme.test", role, key))
+
+
+@pytest.mark.parametrize("role", ["admin", "manager", "member", "viewer"])
+def test_valid_roles_are_accepted(world, role):
+    db, _, ws, _ = world
+    add_member(db, ws, make_user(db, "Omar"), role)
+    add_invite(db, ws, role)
+
+
+def test_owner_role_is_rejected_for_members(world):
+    db, _, ws, _ = world
+    with pytest.raises(psycopg.errors.CheckViolation) as e:
+        add_member(db, ws, make_user(db, "Omar"), "owner")
+    assert e.value.diag.constraint_name == "memberships_role_valid"
+
+
+def test_owner_role_is_rejected_for_invites(world):
+    db, _, ws, _ = world
+    with pytest.raises(psycopg.errors.CheckViolation) as e:
+        add_invite(db, ws, "owner")
+    assert e.value.diag.constraint_name == "invitations_role_valid"
+
+
+@pytest.mark.parametrize("change", [DEMOTE, REMOVE], ids=["demote", "remove"])
+def test_last_admin_cannot_leave_or_be_demoted(world, change):
+    db, admin, ws, _ = world
+    add_member(db, ws, make_user(db, "Omar"), "manager")  # a manager doesn't count as an admin
+    with pytest.raises(psycopg.errors.CheckViolation) as e:
+        db.execute(change, (ws, admin))
+    assert e.value.diag.constraint_name == "memberships_last_admin"
+
+
+@pytest.mark.parametrize("change", [DEMOTE, REMOVE], ids=["demote", "remove"])
+def test_admin_can_leave_or_be_demoted_when_another_admin_exists(world, change):
+    db, admin, ws, _ = world
+    add_member(db, ws, make_user(db, "Omar"), "admin")
+    db.execute(change, (ws, admin))
+
+
+@pytest.mark.parametrize(("first_change", "second_change"), [
+    (DEMOTE, DEMOTE), (REMOVE, REMOVE), (DEMOTE, REMOVE), (REMOVE, DEMOTE),
+], ids=["demote-demote", "remove-remove", "demote-remove", "remove-demote"])
+def test_two_admins_cannot_both_go_at_once(first_change, second_change):
+    """Each connection removes a different admin; the second must wait, then be refused."""
+    setup = psycopg.connect(DSN, autocommit=True)
+    first, second = psycopg.connect(DSN), psycopg.connect(DSN)
+    a, b = make_user(setup), make_user(setup, "Omar")
+    ws = make_workspace(setup, a)
+    add_member(setup, ws, b, "admin")
+    result = []
+
+    def change_b():
+        try:
+            second.execute(second_change, (ws, b))
+            second.commit()
+            result.append("ok")
+        except psycopg.Error as e:
+            second.rollback()
+            result.append(e.diag.constraint_name or e.sqlstate)
+
+    worker = threading.Thread(target=change_b)
+    try:
+        first.execute(first_change, (ws, a))  # not committed yet
+        worker.start()
+        # Only commit once PostgreSQL says the second is blocked by the first.
+        deadline = time.monotonic() + 10
+        while not one(setup, "SELECT %s = ANY(pg_blocking_pids(%s))",
+                      first.info.backend_pid, second.info.backend_pid)[0]:
+            assert not result and time.monotonic() < deadline, f"the second change did not wait: {result}"
+            time.sleep(0.02)
+        first.commit()
+        worker.join(timeout=10)
+        assert result == ["memberships_last_admin"]
+        admins = setup.execute("SELECT user_id FROM memberships WHERE workspace_id = %s AND role = 'admin'",
+                               (ws,)).fetchall()
+        assert admins == [(b,)]
+    finally:
+        first.close()  # rolls back if the test failed, so the worker can finish
+        if worker.ident:
+            worker.join(timeout=10)
+        second.close()
+        # Also proves a whole workspace, last admin included, can still be deleted.
+        setup.execute("DELETE FROM workspaces WHERE id = %s", (ws,))
+        setup.execute("DELETE FROM users WHERE id IN (%s, %s)", (a, b))
+        setup.close()
 
 
 def test_deleting_workspace_cascades(world):
@@ -235,12 +322,12 @@ def test_deleting_workspace_cascades(world):
 
 
 def test_one_open_invitation_per_email(world):
-    db, owner, ws, _ = world
+    db, admin, ws, _ = world
     sql = """INSERT INTO invitations (workspace_id, email, role, token_hash, invited_by, expires_at)
              VALUES (%s, 'ali@acme.test', 'member', %s, %s, now() + interval '7 days')"""
-    db.execute(sql, (ws, "t1", owner))
+    db.execute(sql, (ws, "t1", admin))
     with pytest.raises(psycopg.errors.UniqueViolation):
-        db.execute(sql, (ws, "t2", owner))
+        db.execute(sql, (ws, "t2", admin))
 
 
 def test_bad_working_days_rejected(db):
@@ -251,7 +338,7 @@ def test_bad_working_days_rejected(db):
 # ---------- audit ----------
 
 def test_activity_log_is_append_only_but_survives_user_delete(world):
-    db, _owner, ws, p = world
+    db, _admin, ws, p = world
     actor = make_user(db, "Ali")
     db.execute("""INSERT INTO activity_log (workspace_id, project_id, actor_id, entity_type, entity_id, action, changes)
                   VALUES (%s, %s, %s, 'project', %s, 'created', '{}')""", (ws, p, actor, p))
@@ -264,9 +351,9 @@ def test_activity_log_is_append_only_but_survives_user_delete(world):
 
 
 def test_notification_dedupe(world):
-    db, owner, ws, p = world
+    db, admin, ws, p = world
     sql = """INSERT INTO notifications (workspace_id, recipient_id, type, project_id, dedupe_key)
              VALUES (%s, %s, 'predecessor_late', %s, 'late:x:2026-11-20')"""
-    db.execute(sql, (ws, owner, p))
+    db.execute(sql, (ws, admin, p))
     with pytest.raises(psycopg.errors.UniqueViolation):
-        db.execute(sql, (ws, owner, p))
+        db.execute(sql, (ws, admin, p))

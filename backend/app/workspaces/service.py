@@ -35,15 +35,15 @@ def list_for_user(db: Session, user: User) -> list[WorkspaceOut]:
 
 
 def create(db: Session, user: User, data: WorkspaceCreate) -> WorkspaceOut:
-    """Create a workspace; the creator becomes its owner."""
+    """Create a workspace; the creator becomes its admin."""
     ws = Workspace(name=data.name, slug=data.slug, working_days=data.working_days, created_by=user.id)
     db.add(ws)
     flush_or_conflict(db, SLUG_TAKEN)
-    db.add(Membership(workspace_id=ws.id, user_id=user.id, role="owner"))
+    db.add(Membership(workspace_id=ws.id, user_id=user.id, role="admin"))
     log_activity(db, ws.id, user, "workspace", ws.id, "created",
          {"name": ws.name, "slug": ws.slug, "working_days": ws.working_days})
     db.flush()
-    return to_out(ws, "owner")
+    return to_out(ws, "admin")
 
 
 def update(db: Session, user: User, ws: Workspace, data: WorkspaceUpdate) -> WorkspaceOut:
@@ -60,7 +60,7 @@ def update(db: Session, user: User, ws: Workspace, data: WorkspaceUpdate) -> Wor
         log_activity(db, ws.id, user, "workspace", ws.id, "updated", changes)
         # TODO(scheduling): when projects have calculated dates, recalculate every
         # project in this workspace here if working_days changed.
-    return to_out(ws, "owner")
+    return to_out(ws, "admin")
 
 
 # ---------- holidays ----------

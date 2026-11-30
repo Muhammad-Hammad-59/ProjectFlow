@@ -2,8 +2,8 @@
 
 These mirror schema.sql column for column. Alembic autogenerates tables,
 columns, indexes and foreign keys from this file; the triggers (loop check,
-one-owner rule, subtask depth, append-only log, updated_at) are created by
-the initial Alembic migration, because autogenerate does not see triggers.
+one-admin rule, subtask depth, append-only log, updated_at) are created by
+hand in the Alembic migrations, because autogenerate does not see triggers.
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, CITEXT, INET, JSONB, TIMESTAMP
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 # Value sets, shared with Pydantic schemas so API and DB agree.
-ROLES = ("owner", "member", "viewer")
+ROLES = ("admin", "manager", "member", "viewer")
 TASK_KINDS = ("task", "milestone")
 TASK_STATUSES = ("todo", "in_progress", "in_review", "done")
 PRIORITIES = ("low", "medium", "high", "urgent")

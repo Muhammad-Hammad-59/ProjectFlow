@@ -1,8 +1,9 @@
 """Who may touch a workspace. Every workspace route goes through one of these.
 
     AnyMember  read routes: any member, any role
-    Editor     write routes: owners and members; viewers get 403
-    Owner      settings and team routes: owners only
+    Editor     write routes: admins, managers and members; viewers get 403.
+               Never use it for project settings: members must not change those.
+    Admin      settings and team routes: admins only
 """
 import uuid
 from typing import Annotated
@@ -13,7 +14,7 @@ from app.auth.deps import CurrentUser
 from app.db.models import Membership
 from app.db.session import Db
 
-EDIT_ROLES = frozenset({"owner", "member"})
+EDIT_ROLES = frozenset({"admin", "manager", "member"})
 
 
 def get_membership(workspace_id: uuid.UUID, user: CurrentUser, db: Db) -> Membership:
@@ -31,12 +32,12 @@ def require_editor(membership: Annotated[Membership, Depends(get_membership)]) -
     return membership
 
 
-def require_owner(membership: Annotated[Membership, Depends(get_membership)]) -> Membership:
-    if membership.role != "owner":
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only workspace owners can change these settings")
+def require_admin(membership: Annotated[Membership, Depends(get_membership)]) -> Membership:
+    if membership.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only workspace admins can change these settings")
     return membership
 
 
 AnyMember = Annotated[Membership, Depends(get_membership)]
 Editor = Annotated[Membership, Depends(require_editor)]
-Owner = Annotated[Membership, Depends(require_owner)]
+Admin = Annotated[Membership, Depends(require_admin)]

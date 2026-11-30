@@ -15,7 +15,7 @@ from app.team.schemas import (
     MemberOut,
     RoleIn,
 )
-from app.workspaces.deps import AnyMember, Owner
+from app.workspaces.deps import Admin, AnyMember
 from app.workspaces.schemas import WorkspaceOut
 
 router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["team"])
@@ -28,40 +28,40 @@ def list_members(membership: AnyMember, db: Db) -> list[MemberOut]:
 
 
 @router.patch("/members/{user_id}")
-def change_role(user_id: uuid.UUID, data: RoleIn, owner: Owner, user: CurrentUser, db: Db) -> MemberOut:
-    out = service.change_role(db, user, owner.workspace_id, user_id, data.role)
+def change_role(user_id: uuid.UUID, data: RoleIn, admin: Admin, user: CurrentUser, db: Db) -> MemberOut:
+    out = service.change_role(db, user, admin.workspace_id, user_id, data.role)
     db.commit()
     return out
 
 
 @router.delete("/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
-def remove_member(user_id: uuid.UUID, owner: Owner, user: CurrentUser, db: Db) -> None:
-    service.remove_member(db, user, owner.workspace_id, user_id)
+def remove_member(user_id: uuid.UUID, admin: Admin, user: CurrentUser, db: Db) -> None:
+    service.remove_member(db, user, admin.workspace_id, user_id)
     db.commit()
 
 
 @router.get("/invitations")
-def list_invitations(owner: Owner, db: Db) -> list[InvitationOut]:
-    return service.list_invitations(db, owner.workspace_id)
+def list_invitations(admin: Admin, db: Db) -> list[InvitationOut]:
+    return service.list_invitations(db, admin.workspace_id)
 
 
 @router.post("/invitations", status_code=status.HTTP_201_CREATED)
-def create_invitation(data: InviteIn, owner: Owner, user: CurrentUser, db: Db) -> InvitationCreated:
-    out = service.create_invitation(db, user, owner.workspace_id, data)
+def create_invitation(data: InviteIn, admin: Admin, user: CurrentUser, db: Db) -> InvitationCreated:
+    out = service.create_invitation(db, user, admin.workspace_id, data)
     db.commit()
     return out
 
 
 @router.post("/invitations/{invitation_id}/renew", status_code=status.HTTP_201_CREATED)
-def renew_invitation(invitation_id: uuid.UUID, owner: Owner, user: CurrentUser, db: Db) -> InvitationCreated:
-    out = service.renew_invitation(db, user, owner.workspace_id, invitation_id)
+def renew_invitation(invitation_id: uuid.UUID, admin: Admin, user: CurrentUser, db: Db) -> InvitationCreated:
+    out = service.renew_invitation(db, user, admin.workspace_id, invitation_id)
     db.commit()
     return out
 
 
 @router.delete("/invitations/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT)
-def revoke_invitation(invitation_id: uuid.UUID, owner: Owner, user: CurrentUser, db: Db) -> None:
-    service.revoke_invitation(db, user, owner.workspace_id, invitation_id)
+def revoke_invitation(invitation_id: uuid.UUID, admin: Admin, user: CurrentUser, db: Db) -> None:
+    service.revoke_invitation(db, user, admin.workspace_id, invitation_id)
     db.commit()
 
 

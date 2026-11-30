@@ -1,6 +1,6 @@
 "use client";
 
-// Owner dialog for inviting someone and copying the invite link.
+// Admin dialog for inviting someone and copying the invite link.
 
 import { Check, CircleCheck, Copy, Mail } from "lucide-react";
 import { useRef, useState } from "react";

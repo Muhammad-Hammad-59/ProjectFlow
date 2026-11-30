@@ -40,16 +40,22 @@ export interface InvitePreview {
 
 export const ROLES: { role: Role; label: string; short: string; long: string }[] = [
   {
-    role: "owner",
-    label: "Owner",
+    role: "admin",
+    label: "Admin",
     short: "Everything, incl. team and settings",
-    long: "As an owner you can manage the team, settings and every project.",
+    long: "As an admin you can manage the team, settings and every project.",
+  },
+  {
+    role: "manager",
+    label: "Manager",
+    short: "Manage assigned projects",
+    long: "As a manager you can edit, archive and restore the projects assigned to you.",
   },
   {
     role: "member",
     label: "Member",
-    short: "Plan projects and tasks",
-    long: "As a member you can create projects, plan tasks and move work forward.",
+    short: "Plan and update tasks",
+    long: "As a member you can plan tasks and move work forward.",
   },
   {
     role: "viewer",
@@ -59,7 +65,17 @@ export const ROLES: { role: Role; label: string; short: string; long: string }[]
   },
 ];
 
-export const ROLE_LABEL: Record<Role, string> = { owner: "Owner", member: "Member", viewer: "Viewer" };
+export const ROLE_LABEL: Record<Role, string> = {
+  admin: "Admin",
+  manager: "Manager",
+  member: "Member",
+  viewer: "Viewer",
+};
+
+/** "an admin", "a manager": for use inside a sentence. */
+export function roleWithArticle(role: Role): string {
+  return `${role === "admin" ? "an" : "a"} ${ROLE_LABEL[role].toLowerCase()}`;
+}
 
 export const teamApi = {
   members: (ws: string) => api.get<Member[]>(`/workspaces/${ws}/members`),

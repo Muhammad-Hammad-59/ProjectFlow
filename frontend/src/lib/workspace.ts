@@ -1,6 +1,6 @@
 import { api } from "@/lib/api";
 
-export type Role = "owner" | "member" | "viewer";
+export type Role = "admin" | "manager" | "member" | "viewer";
 
 /** ISO weekday: 1 = Monday ... 7 = Sunday (same as the API and database). */
 export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;

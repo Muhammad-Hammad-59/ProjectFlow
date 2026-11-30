@@ -5,15 +5,15 @@ import pytest
 from fastapi import HTTPException
 
 from app.db.models import Membership
-from app.workspaces.deps import require_editor, require_owner
+from app.workspaces.deps import require_admin, require_editor
 
 
 def membership(role: str) -> Membership:
     return Membership(workspace_id=uuid.uuid4(), user_id=uuid.uuid4(), role=role)
 
 
-@pytest.mark.parametrize("role", ["owner", "member"])
-def test_editor_allows_owners_and_members(role):
+@pytest.mark.parametrize("role", ["admin", "manager", "member"])
+def test_editor_allows_everyone_but_viewers(role):
     m = membership(role)
     assert require_editor(m) is m
 
@@ -24,8 +24,13 @@ def test_editor_refuses_viewers():
     assert e.value.status_code == 403
 
 
-@pytest.mark.parametrize("role", ["member", "viewer"])
-def test_owner_refuses_everyone_else(role):
+def test_admin_allows_admins():
+    m = membership("admin")
+    assert require_admin(m) is m
+
+
+@pytest.mark.parametrize("role", ["manager", "member", "viewer"])
+def test_admin_refuses_everyone_else(role):
     with pytest.raises(HTTPException) as e:
-        require_owner(membership(role))
+        require_admin(membership(role))
     assert e.value.status_code == 403

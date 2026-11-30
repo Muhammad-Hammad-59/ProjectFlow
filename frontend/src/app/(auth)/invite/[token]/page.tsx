@@ -15,7 +15,7 @@ import { InputWithIcon } from "@/components/ui/input-with-icon";
 import { PasswordInput } from "@/components/ui/password-input";
 import { initials } from "@/components/ui/avatar-stack";
 import { ApiError, api, errorMessage, refreshSession, setAccessToken, type TokenResponse, type User } from "@/lib/api";
-import { ROLES, ROLE_LABEL, teamApi, type InvitePreview } from "@/lib/team";
+import { ROLES, ROLE_LABEL, roleWithArticle, teamApi, type InvitePreview } from "@/lib/team";
 import { saveWorkspaceId, workspacesApi } from "@/lib/workspace";
 
 type Session = { user: User; memberOf: Set<string> } | null;
@@ -195,7 +195,7 @@ function JoinAsUser({
     <div className="flex flex-col gap-6">
       {card}
       <AuthHeading
-        title={`Join ${invite.workspace_name} as ${invite.role === "owner" ? "an" : "a"} ${invite.role}`}
+        title={`Join ${invite.workspace_name} as ${roleWithArticle(invite.role)}`}
         lead={roleLine(invite)}
       />
       {error && <FormAlert title={error} />}
