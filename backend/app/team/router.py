@@ -15,7 +15,7 @@ from app.team.schemas import (
     MemberOut,
     RoleIn,
 )
-from app.workspaces.deps import Admin, AnyMember
+from app.workspaces.deps import Admin, AnyMember, Inviter
 from app.workspaces.schemas import WorkspaceOut
 
 router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["team"])
@@ -41,27 +41,27 @@ def remove_member(user_id: uuid.UUID, admin: Admin, user: CurrentUser, db: Db) -
 
 
 @router.get("/invitations")
-def list_invitations(admin: Admin, db: Db) -> list[InvitationOut]:
-    return service.list_invitations(db, admin.workspace_id)
+def list_invitations(inviter: Inviter, db: Db) -> list[InvitationOut]:
+    return service.list_invitations(db, inviter.role, inviter.workspace_id)
 
 
 @router.post("/invitations", status_code=status.HTTP_201_CREATED)
-def create_invitation(data: InviteIn, admin: Admin, user: CurrentUser, db: Db) -> InvitationCreated:
-    out = service.create_invitation(db, user, admin.workspace_id, data)
+def create_invitation(data: InviteIn, inviter: Inviter, user: CurrentUser, db: Db) -> InvitationCreated:
+    out = service.create_invitation(db, user, inviter.workspace_id, data)
     db.commit()
     return out
 
 
 @router.post("/invitations/{invitation_id}/renew", status_code=status.HTTP_201_CREATED)
-def renew_invitation(invitation_id: uuid.UUID, admin: Admin, user: CurrentUser, db: Db) -> InvitationCreated:
-    out = service.renew_invitation(db, user, admin.workspace_id, invitation_id)
+def renew_invitation(invitation_id: uuid.UUID, inviter: Inviter, user: CurrentUser, db: Db) -> InvitationCreated:
+    out = service.renew_invitation(db, user, inviter.workspace_id, invitation_id)
     db.commit()
     return out
 
 
 @router.delete("/invitations/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT)
-def revoke_invitation(invitation_id: uuid.UUID, admin: Admin, user: CurrentUser, db: Db) -> None:
-    service.revoke_invitation(db, user, admin.workspace_id, invitation_id)
+def revoke_invitation(invitation_id: uuid.UUID, inviter: Inviter, user: CurrentUser, db: Db) -> None:
+    service.revoke_invitation(db, user, inviter.workspace_id, invitation_id)
     db.commit()
 
 

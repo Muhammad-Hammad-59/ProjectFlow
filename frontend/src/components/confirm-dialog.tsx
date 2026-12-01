@@ -29,6 +29,14 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | 
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
+  /** Every way of closing comes through here, so one action's error never shows in the next dialog. */
+  function close() {
+    // A request still running could put its error in the next dialog, or close it.
+    if (pending) return;
+    setError(null);
+    onClose();
+  }
+
   async function confirm() {
     if (!request) return;
     setError(null);
@@ -47,10 +55,7 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | 
     <Dialog
       open={request !== null}
       onOpenChange={(open) => {
-        if (!open) {
-          setError(null);
-          onClose();
-        }
+        if (!open) close();
       }}
     >
       <DialogContent className="sm:max-w-md">
@@ -60,7 +65,7 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | 
         </DialogHeader>
         {error && <FormAlert title={error} />}
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" disabled={pending} onClick={close}>
             Cancel
           </Button>
           <Button

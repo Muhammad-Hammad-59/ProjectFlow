@@ -2,8 +2,9 @@
 
 These mirror schema.sql column for column. Alembic autogenerates tables,
 columns, indexes and foreign keys from this file; the triggers (loop check,
-one-admin rule, subtask depth, append-only log, updated_at) are created by
-hand in the Alembic migrations, because autogenerate does not see triggers.
+one-admin rule, manager role for project managers, subtask depth, append-only
+log, updated_at) are created by hand in the Alembic migrations, because
+autogenerate does not see triggers.
 """
 from __future__ import annotations
 
@@ -283,6 +284,32 @@ class Project(Base):
         primaryjoin="Project.id == Dependency.project_id",
         foreign_keys="Dependency.project_id", viewonly=True,
     )
+
+
+class ProjectManager(Base):
+    """Someone with the manager role who may edit, archive and restore this project.
+
+    A trigger checks their role when a row is added or changed. If their role changes
+    later, the row may remain, so permission checks must also check their current role.
+    """
+
+    __tablename__ = "project_managers"
+    __table_args__ = (
+        PrimaryKeyConstraint("project_id", "user_id", name="project_managers_pkey"),
+        ForeignKeyConstraint(
+            ["workspace_id", "project_id"], ["projects.workspace_id", "projects.id"],
+            name="project_managers_project_fkey", ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["workspace_id", "user_id"], ["memberships.workspace_id", "memberships.user_id"],
+            name="project_managers_member_fkey", ondelete="CASCADE",
+        ),
+        Index("project_managers_member_idx", "workspace_id", "user_id"),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    project_id: Mapped[uuid.UUID]
+    user_id: Mapped[uuid.UUID]
 
 
 class Sprint(Base):

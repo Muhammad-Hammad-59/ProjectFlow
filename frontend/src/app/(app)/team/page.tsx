@@ -1,6 +1,7 @@
 "use client";
 
-// Team page: members and roles for everyone; admins also manage roles and invitations.
+// Team page: everyone sees members and roles. Admins and managers handle invites
+// (managers: member and viewer only). Only admins change roles or remove people.
 
 import { Mail, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -12,9 +13,11 @@ import { PageHeader } from "@/components/page-header";
 import { Avatar } from "@/components/ui/avatar-stack";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { errorMessage } from "@/lib/api";
 import { useAuth, useWorkspace } from "@/lib/auth";
 import {
+  INVITE_ROLES,
   ROLES,
   ROLE_LABEL,
   expiresIn,
@@ -32,26 +35,31 @@ export default function TeamPage() {
   const ws = useWorkspace();
   const { user, upsertWorkspace } = useAuth();
   const isAdmin = ws.role === "admin";
+  const inviteRoles = INVITE_ROLES[ws.role];
+  const canInvite = inviteRoles.length > 0;
 
   const [members, setMembers] = useState<Member[] | null>(null);
   const [invites, setInvites] = useState<Invitation[]>([]);
+  // After an admin makes themselves a manager, the loaded list may still hold admin and manager invites.
+  const visibleInvites = invites.filter((inv) => inviteRoles.includes(inv.role));
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [dialog, setDialog] = useState<{ key: number; open: boolean; link?: InvitationCreated }>({ key: 0, open: false });
   const [rowError, setRowError] = useState<string | null>(null);
+  const [renewing, setRenewing] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const [m, i] = await Promise.all([
         teamApi.members(ws.id),
-        isAdmin ? teamApi.invitations(ws.id) : Promise.resolve([]),
+        canInvite ? teamApi.invitations(ws.id) : Promise.resolve([]),
       ]);
       setMembers(m);
       setInvites(i);
     } catch (err) {
       setLoadError(errorMessage(err));
     }
-  }, [ws.id, isAdmin]);
+  }, [ws.id, canInvite]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on mount / workspace change
@@ -106,12 +114,15 @@ export default function TeamPage() {
 
   async function renew(inv: Invitation) {
     setRowError(null);
+    setRenewing(true);
     try {
       const fresh = await teamApi.renew(ws.id, inv.id);
       setInvites((list) => [fresh, ...list.filter((x) => x.id !== inv.id)]);
       openInvite(fresh);
     } catch (err) {
       setRowError(errorMessage(err));
+    } finally {
+      setRenewing(false);
     }
   }
 
@@ -121,7 +132,7 @@ export default function TeamPage() {
         title="Team"
         description={`People in ${ws.name} and what they can do.`}
         actions={
-          isAdmin && (
+          canInvite && (
             <Button onClick={() => openInvite()}>
               <Plus />
               Invite people
@@ -153,16 +164,15 @@ export default function TeamPage() {
                     </span>
                     <span className="hidden truncate text-muted-foreground md:block">{m.email}</span>
                     {isAdmin ? (
-                      <select
+                      <Select
                         aria-label={`Role for ${m.full_name}`}
                         value={m.role}
                         onChange={(e) => askRoleChange(m, e.target.value as Role)}
-                        className="h-9 rounded-lg border border-input bg-subtle px-2.5 text-sm"
                       >
                         {ROLES.map((r) => (
                           <option key={r.role} value={r.role}>{r.label}</option>
                         ))}
-                      </select>
+                      </Select>
                     ) : (
                       <Badge variant={m.role === "admin" ? "brand" : "outline"} className="justify-self-start">
                         {ROLE_LABEL[m.role]}
@@ -191,13 +201,13 @@ export default function TeamPage() {
           )}
         </Panel>
 
-        {isAdmin && (
-          <Panel title={`Pending invites (${invites.length})`}>
-            {invites.length === 0 ? (
+        {canInvite && (
+          <Panel title={`Pending invites (${visibleInvites.length})`}>
+            {visibleInvites.length === 0 ? (
               <p className="px-5 py-4 text-muted-foreground">No pending invites.</p>
             ) : (
               <ul className="divide-y divide-border">
-                {invites.map((inv) => {
+                {visibleInvites.map((inv) => {
                   const when = expiresIn(inv.expires_at);
                   return (
                     <li key={inv.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
@@ -210,7 +220,7 @@ export default function TeamPage() {
                         </span>
                       </span>
                       <span className="flex gap-2">
-                        <Button variant="outline" size="sm" onClick={() => renew(inv)}>New link</Button>
+                        <Button variant="outline" size="sm" disabled={renewing} onClick={() => renew(inv)}>New link</Button>
                         <Button variant="ghost" size="sm" onClick={() => askRevoke(inv)} className="text-critical hover:text-critical">
                           Revoke
                         </Button>
@@ -228,7 +238,7 @@ export default function TeamPage() {
             <dt className="font-medium">Admin</dt>
             <dd className="text-muted-foreground">Everything, plus team, roles and workspace settings</dd>
             <dt className="font-medium">Manager</dt>
-            <dd className="text-muted-foreground">Edit, archive and restore assigned projects; work on tasks; comment</dd>
+            <dd className="text-muted-foreground">Edit, archive and restore assigned projects; invite members and viewers; work on tasks; comment</dd>
             <dt className="font-medium">Member</dt>
             <dd className="text-muted-foreground">Create and edit tasks and links; comment</dd>
             <dt className="font-medium">Viewer</dt>
@@ -242,6 +252,7 @@ export default function TeamPage() {
         open={dialog.open}
         onOpenChange={(open) => setDialog((d) => ({ ...d, open }))}
         workspaceId={ws.id}
+        allowedRoles={inviteRoles}
         initialLink={dialog.link}
         onCreated={(inv) => setInvites((list) => [inv, ...list.filter((x) => x.email !== inv.email)])}
       />

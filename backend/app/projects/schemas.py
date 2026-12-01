@@ -1,0 +1,68 @@
+"""Request and response models for projects."""
+import datetime as dt
+import uuid
+from typing import Annotated
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
+
+# PostgreSQL text can't store the NUL character. Refusing it here gives a 422, not a 500.
+NO_NUL = r"^[^\x00]*$"
+
+
+def _clean_key(value: object) -> object:
+    return value.strip().upper() if isinstance(value, str) else value
+
+
+# Not to_upper=True: Pydantic checks the pattern first, so it would refuse "web".
+ProjectKey = Annotated[str, BeforeValidator(_clean_key), Field(pattern=r"^[A-Z][A-Z0-9]{1,9}$")]
+ProjectName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120, pattern=NO_NUL),
+]
+Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000, pattern=NO_NUL)]
+
+
+class ProjectCreate(BaseModel):
+    """The database checks the date order (409), so create and edit can share one rule."""
+
+    name: ProjectName
+    key: ProjectKey
+    description: Description | None = None
+    start_date: dt.date
+    target_end_date: dt.date
+
+
+class ProjectUpdate(BaseModel):
+    """Send `version` as it was loaded, plus the fields to change. Null means no change,
+    and an empty description clears it.
+
+    Extra fields are refused, so trying to change the key fails instead of being ignored.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: Annotated[int, Field(ge=1)]
+    name: ProjectName | None = None
+    description: Description | None = None
+    start_date: dt.date | None = None
+    target_end_date: dt.date | None = None
+
+
+class ProjectManagerOut(BaseModel):
+    user_id: uuid.UUID
+    full_name: str
+
+
+class ProjectOut(BaseModel):
+    id: uuid.UUID
+    key: str
+    name: str
+    description: str | None
+    start_date: dt.date
+    target_end_date: dt.date
+    projected_end_date: dt.date | None  # null until scheduling is built
+    archived_at: dt.datetime | None
+    version: int
+    managers: list[ProjectManagerOut]
+    # For the caller, and true even when archived, so the UI can offer Restore.
+    # It only decides what the UI shows: the server still checks every write.
+    can_manage: bool

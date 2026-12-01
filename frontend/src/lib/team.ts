@@ -48,8 +48,8 @@ export const ROLES: { role: Role; label: string; short: string; long: string }[]
   {
     role: "manager",
     label: "Manager",
-    short: "Manage assigned projects",
-    long: "As a manager you can edit, archive and restore the projects assigned to you.",
+    short: "Assigned projects, some invites",
+    long: "As a manager you can edit, archive and restore the projects assigned to you, and invite members and viewers.",
   },
   {
     role: "member",
@@ -70,6 +70,14 @@ export const ROLE_LABEL: Record<Role, string> = {
   manager: "Manager",
   member: "Member",
   viewer: "Viewer",
+};
+
+/** Which invites each role can see, create, renew and revoke. The server checks this too. */
+export const INVITE_ROLES: Record<Role, readonly Role[]> = {
+  admin: ["admin", "manager", "member", "viewer"],
+  manager: ["member", "viewer"],
+  member: [],
+  viewer: [],
 };
 
 /** "an admin", "a manager": for use inside a sentence. */
@@ -99,8 +107,8 @@ export function inviteUrl(token: string): string {
 export function expiresIn(iso: string): string {
   const ms = new Date(iso).getTime() - Date.now();
   if (ms <= 0) return "expired";
-  const hours = Math.round(ms / 3_600_000);
-  if (hours < 24) return `expires in ${Math.max(hours, 1)} hour${hours === 1 ? "" : "s"}`;
+  const hours = Math.max(1, Math.round(ms / 3_600_000));
+  if (hours < 24) return `expires in ${hours} hour${hours === 1 ? "" : "s"}`;
   const days = Math.round(hours / 24);
   return `expires in ${days} day${days === 1 ? "" : "s"}`;
 }

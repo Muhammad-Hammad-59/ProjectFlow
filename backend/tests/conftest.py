@@ -28,3 +28,7 @@ if (_dev.host, _dev.port, _dev.database) == (_test.host, _test.port, _test.datab
 
 os.environ["DATABASE_URL"] = _settings.test_database_url
 get_settings.cache_clear()
+
+# Shared API fixtures. pytest loads them after this file has run, so the app they import
+# uses the test database. Don't import them at the top: that would use the dev one.
+pytest_plugins = ["tests.api_fixtures"]

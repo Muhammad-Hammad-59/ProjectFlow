@@ -1,21 +1,26 @@
 "use client";
 
-// Tabs that switch between a project's views.
+// Tabs that switch between a project's Overview and its views.
 
-import { CalendarRange, List, SquareKanban, Users } from "lucide-react";
+import { CalendarRange, Info, List, SquareKanban, Users } from "lucide-react";
 
 import { NavTabs } from "@/components/nav-tabs";
 
-/** Board / List / Timeline / Workload switcher. Will take a project id once /projects/[id] exists. */
-export function ProjectViewTabs() {
+/**
+ * `urlId` is the id exactly as it is in the address. The server also accepts capital
+ * letters, and links to its lowercase id wouldn't match, so no tab would look active.
+ */
+export function ProjectViewTabs({ urlId }: { urlId: string }) {
+  const base = `/projects/${urlId}`;
   return (
     <NavTabs
       label="Project views"
       tabs={[
-        { href: "/board", label: "Board", icon: SquareKanban },
-        { href: "/list", label: "List", icon: List },
-        { href: "/timeline", label: "Timeline", icon: CalendarRange },
-        { href: "/workload", label: "Workload", icon: Users },
+        { href: base, label: "Overview", icon: Info, exact: true },
+        { href: `${base}/board`, label: "Board", icon: SquareKanban },
+        { href: `${base}/list`, label: "List", icon: List },
+        { href: `${base}/timeline`, label: "Timeline", icon: CalendarRange },
+        { href: `${base}/workload`, label: "Workload", icon: Users },
       ]}
     />
   );

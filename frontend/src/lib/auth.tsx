@@ -4,7 +4,7 @@
 // one is open. Pages read it with useAuth() / useWorkspace().
 
 import { useRouter } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, loginUrl, refreshSession, setAccessToken, type User } from "@/lib/api";
 import { saveWorkspaceId, savedWorkspaceId, workspacesApi, type Workspace } from "@/lib/workspace";
@@ -63,26 +63,42 @@ export function AuthProvider({
       setWorkspaces(list);
       const saved = savedWorkspaceId();
       setCurrentId(list.find((w) => w.id === saved)?.id ?? list[0]?.id ?? null);
+      // Only redirect based on a list that has just loaded. Next.js hides this layout during
+      // onboarding and keeps its empty list. When it's shown again, redirecting because of
+      // that old list would send someone who has just made a workspace back to onboarding.
+      if (requireWorkspace && list.length === 0) router.replace("/onboarding");
     })();
     return () => {
       cancelled = true;
     };
-  }, [router]);
+  }, [router, requireWorkspace]);
 
+  // Show "Loading…" until the redirect above happens, or until a new list loads.
   const mustOnboard = requireWorkspace && workspaces !== null && workspaces.length === 0;
+
+  // After logging out, Back can restore this whole page from the browser's memory.
+  // It has no user any more, so it would say "Loading…" forever. Reload it instead.
+  const loggedOut = useRef(false);
   useEffect(() => {
-    if (mustOnboard) router.replace("/onboarding");
-  }, [mustOnboard, router]);
+    function handlePageShow(e: PageTransitionEvent) {
+      if (e.persisted && loggedOut.current) window.location.reload();
+    }
+    window.addEventListener("pageshow", handlePageShow);
+    return () => window.removeEventListener("pageshow", handlePageShow);
+  }, []);
 
   const logout = useCallback(async () => {
     try {
       await api.post("/auth/logout");
     } finally {
+      loggedOut.current = true;
       setAccessToken(null);
       setUser(null);
-      router.replace("/login");
+      // Reload the whole page, not router.replace(). Next.js keeps hidden pages in memory,
+      // and the next person to use this tab must not get this person's data.
+      window.location.replace("/login");
     }
-  }, [router]);
+  }, []);
 
   const selectWorkspace = useCallback((id: string) => {
     saveWorkspaceId(id);

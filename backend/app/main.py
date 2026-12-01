@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.auth.router import router as auth_router
 from app.db.session import get_engine
+from app.projects.router import router as projects_router
 from app.team.router import public as invitations_router
 from app.team.router import router as team_router
 from app.workspaces.router import router as workspaces_router
@@ -20,6 +21,7 @@ app.include_router(auth_router)
 app.include_router(workspaces_router)
 app.include_router(team_router)
 app.include_router(invitations_router)
+app.include_router(projects_router)
 
 
 @app.get("/health")

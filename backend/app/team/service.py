@@ -2,12 +2,15 @@
 
 Invite tokens are random and stored only as a sha256 hash, like refresh tokens,
 so a leaked database can't be used to join. The raw token is returned once.
+
+Every change except accepting an invite checks the caller's current role again, after
+locking: see `lock_memberships` in app/workspaces/service.py.
 """
 import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, Select, select
 from sqlalchemy.orm import Session
 
 from app.auth import security
@@ -15,6 +18,7 @@ from app.config import get_settings
 from app.db.activity import log_activity
 from app.db.errors import flush_or_conflict
 from app.db.models import Invitation, Membership, User, Workspace
+from app.projects import service as projects_service
 from app.team.schemas import (
     InvitationCreated,
     InvitationOut,
@@ -24,12 +28,16 @@ from app.team.schemas import (
     MemberOut,
 )
 from app.workspaces import service as workspaces_service
+from app.workspaces.deps import require_admin, require_inviter, require_member
 from app.workspaces.schemas import Role, WorkspaceOut
 
 # The keep_one_admin trigger raises with this constraint name when the last admin
 # would leave or be demoted.
 LAST_ADMIN = {"memberships_last_admin": "Add another admin first."}
 ALREADY_MEMBER = "You are already a member of this workspace"
+INVITE_RACE = {"invitations_one_open_idx": "Someone else just invited this person. Reload and try again."}
+# Invites a manager may see, create, renew, revoke or replace. Admins may handle all of them.
+MANAGER_INVITE_ROLES = frozenset({"member", "viewer"})
 
 
 # ---------- members ----------
@@ -48,17 +56,19 @@ def list_members(db: Session, ws_id: uuid.UUID) -> list[MemberOut]:
     return [_member_out(m, u) for m, u in rows]
 
 
-def _membership_or_404(db: Session, ws_id: uuid.UUID, user_id: uuid.UUID) -> Membership:
-    m = db.get(Membership, (ws_id, user_id))
-    if m is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found")
-    return m
+def _lock_target(db: Session, actor: User, ws_id: uuid.UUID, user_id: uuid.UUID) -> Membership:
+    """Lock the caller and the person they're changing, and check the caller is still an admin."""
+    members = workspaces_service.lock_memberships(db, ws_id, [actor.id, user_id], for_change=True)
+    require_admin(require_member(members.get(actor.id)))
+    return workspaces_service.target_or_404(members, user_id)
 
 
 def change_role(db: Session, actor: User, ws_id: uuid.UUID, user_id: uuid.UUID, role: Role) -> MemberOut:
-    m = _membership_or_404(db, ws_id, user_id)
+    m = _lock_target(db, actor, ws_id, user_id)
     if m.role != role:
         old = m.role
+        if old == "manager":  # for good: becoming a manager again doesn't bring them back
+            projects_service.clear_assignments(db, actor, ws_id, user_id)
         m.role = role
         flush_or_conflict(db, LAST_ADMIN)
         log_activity(db, ws_id, actor, "membership", user_id, "updated", {"role": {"old": old, "new": role}})
@@ -66,15 +76,17 @@ def change_role(db: Session, actor: User, ws_id: uuid.UUID, user_id: uuid.UUID, 
 
 
 def remove_member(db: Session, actor: User, ws_id: uuid.UUID, user_id: uuid.UUID) -> None:
-    m = _membership_or_404(db, ws_id, user_id)
+    m = _lock_target(db, actor, ws_id, user_id)
     role = m.role
+    # Before the delete, which would remove them without logging it.
+    projects_service.clear_assignments(db, actor, ws_id, user_id)
     db.delete(m)
     flush_or_conflict(db, LAST_ADMIN)
     # Tasks they owned become unassigned (tasks_owner_fkey is ON DELETE SET NULL).
     log_activity(db, ws_id, actor, "membership", user_id, "deleted", {"role": role})
 
 
-# ---------- invitations (admin side) ----------
+# ---------- invitations (admin and manager side) ----------
 
 def _status(inv: Invitation, now: datetime) -> InviteStatus:
     if inv.accepted_at is not None:
@@ -98,25 +110,38 @@ def _to_out(inv: Invitation, inviter_name: str | None) -> InvitationOut:
                          created_at=inv.created_at, expires_at=inv.expires_at)
 
 
-def list_invitations(db: Session, ws_id: uuid.UUID) -> list[InvitationOut]:
+def _can_handle(caller_role: str, invite_role: str) -> bool:
+    return caller_role == "admin" or invite_role in MANAGER_INVITE_ROLES
+
+
+def _require_can_handle(caller_role: str, invite_role: str) -> None:
+    if not _can_handle(caller_role, invite_role):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Managers can only manage member and viewer invites")
+
+
+def _pending(ws_id: uuid.UUID) -> Select[tuple[Invitation]]:
     """Invites not yet accepted or revoked, including expired ones (so they can be renewed)."""
-    invs = list(db.scalars(
-        select(Invitation)
-        .where(Invitation.workspace_id == ws_id, Invitation.accepted_at.is_(None),
-               Invitation.revoked_at.is_(None))
-        .order_by(Invitation.created_at.desc())
-    ))
+    return select(Invitation).where(Invitation.workspace_id == ws_id, Invitation.accepted_at.is_(None),
+                                    Invitation.revoked_at.is_(None))
+
+
+def _lock_pending(db: Session, ws_id: uuid.UUID, match: ColumnElement[bool]) -> Invitation | None:
+    """Lock one pending invite, so it can't be accepted, renewed or revoked at the same moment.
+
+    populate_existing: without it, a row this session already loaded keeps its old values.
+    """
+    return db.scalar(
+        _pending(ws_id).where(match).with_for_update().execution_options(populate_existing=True)
+    )
+
+
+def list_invitations(db: Session, caller_role: str, ws_id: uuid.UUID) -> list[InvitationOut]:
+    query = _pending(ws_id).order_by(Invitation.created_at.desc())
+    if caller_role != "admin":
+        query = query.where(Invitation.role.in_(MANAGER_INVITE_ROLES))
+    invs = list(db.scalars(query))
     names = _inviter_names(db, {i.invited_by for i in invs})
     return [_to_out(i, names.get(i.invited_by)) for i in invs]
-
-
-def _revoke_open_for_email(db: Session, ws_id: uuid.UUID, email: str) -> None:
-    db.execute(
-        update(Invitation)
-        .where(Invitation.workspace_id == ws_id, Invitation.email == email,
-               Invitation.accepted_at.is_(None), Invitation.revoked_at.is_(None))
-        .values(revoked_at=datetime.now(UTC))
-    )
 
 
 def _issue(db: Session, actor: User, ws_id: uuid.UUID, email: str, role: str) -> InvitationCreated:
@@ -126,7 +151,9 @@ def _issue(db: Session, actor: User, ws_id: uuid.UUID, email: str, role: str) ->
         expires_at=datetime.now(UTC) + timedelta(days=get_settings().invite_days),
     )
     db.add(inv)
-    db.flush()
+    # Another invite for this email may have been added since we looked. Keep that one;
+    # the rollback also undoes our own revoke.
+    flush_or_conflict(db, INVITE_RACE)
     db.refresh(inv)
     log_activity(db, ws_id, actor, "invitation", inv.id, "created", {"email": email, "role": role})
     return InvitationCreated(**_to_out(inv, actor.full_name).model_dump(), token=raw)
@@ -134,26 +161,43 @@ def _issue(db: Session, actor: User, ws_id: uuid.UUID, email: str, role: str) ->
 
 def create_invitation(db: Session, actor: User, ws_id: uuid.UUID, data: InviteIn) -> InvitationCreated:
     """Make a new link. An older open link for the same email stops working."""
+    old = _lock_pending(db, ws_id, Invitation.email == data.email)
+    caller = require_inviter(workspaces_service.lock_caller(db, ws_id, actor.id))
+    _require_can_handle(caller.role, data.role)
+    # Check this after locking: they may have accepted the old invite while we waited.
     existing = db.execute(
         select(User.full_name).join(Membership, Membership.user_id == User.id)
         .where(Membership.workspace_id == ws_id, User.email == data.email)
     ).scalar_one_or_none()
     if existing is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{existing} is already a member.")
-    _revoke_open_for_email(db, ws_id, data.email)
+    if old is not None:
+        # Even an expired one: replacing it would revoke an invite the caller can't manage.
+        if not _can_handle(caller.role, old.role):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "This person already has an invite that only an admin can change.")
+        # Revoke only the row just checked. Flush now, because the ORM would insert the
+        # new invite before this update and break the one-open-invite rule.
+        old.revoked_at = datetime.now(UTC)
+        log_activity(db, ws_id, actor, "invitation", old.id, "deleted", {"reason": "replaced", "email": old.email})
+        db.flush()
     return _issue(db, actor, ws_id, data.email, data.role)
 
 
-def _pending_or_404(db: Session, ws_id: uuid.UUID, inv_id: uuid.UUID) -> Invitation:
-    inv = db.get(Invitation, inv_id)
-    if inv is None or inv.workspace_id != ws_id or inv.accepted_at or inv.revoked_at:
+def _pending_or_404(db: Session, actor: User, ws_id: uuid.UUID, inv_id: uuid.UUID) -> Invitation:
+    """Lock a pending invite. 404 if there isn't one, 403 if the caller's current role can't manage it."""
+    inv = _lock_pending(db, ws_id, Invitation.id == inv_id)
+    # First, so someone who just lost access can't learn whether the invite exists.
+    caller = require_inviter(workspaces_service.lock_caller(db, ws_id, actor.id))
+    if inv is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Invite not found")
+    _require_can_handle(caller.role, inv.role)
     return inv
 
 
 def renew_invitation(db: Session, actor: User, ws_id: uuid.UUID, inv_id: uuid.UUID) -> InvitationCreated:
     """Replace a lost or expired link: the old one is revoked, a new one is issued."""
-    inv = _pending_or_404(db, ws_id, inv_id)
+    inv = _pending_or_404(db, actor, ws_id, inv_id)
     inv.revoked_at = datetime.now(UTC)
     log_activity(db, ws_id, actor, "invitation", inv.id, "deleted", {"reason": "renewed"})
     db.flush()
@@ -161,7 +205,7 @@ def renew_invitation(db: Session, actor: User, ws_id: uuid.UUID, inv_id: uuid.UU
 
 
 def revoke_invitation(db: Session, actor: User, ws_id: uuid.UUID, inv_id: uuid.UUID) -> None:
-    inv = _pending_or_404(db, ws_id, inv_id)
+    inv = _pending_or_404(db, actor, ws_id, inv_id)
     inv.revoked_at = datetime.now(UTC)
     log_activity(db, ws_id, actor, "invitation", inv.id, "deleted", {"reason": "revoked", "email": inv.email})
 
@@ -170,7 +214,9 @@ def revoke_invitation(db: Session, actor: User, ws_id: uuid.UUID, inv_id: uuid.U
 
 def _by_token(db: Session, token: str, *, lock: bool = False) -> Invitation:
     query = select(Invitation).where(Invitation.token_hash == security.hash_token(token))
-    inv = db.scalar(query.with_for_update() if lock else query)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    inv = db.scalar(query)
     if inv is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This invite link is not valid")
     return inv

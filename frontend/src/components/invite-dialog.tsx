@@ -1,6 +1,6 @@
 "use client";
 
-// Admin dialog for inviting someone and copying the invite link.
+// Dialog for admins and managers to invite someone and copy the invite link.
 
 import { Check, CircleCheck, Copy, Mail } from "lucide-react";
 import { useRef, useState } from "react";
@@ -31,12 +31,15 @@ export function InviteDialog({
   open,
   onOpenChange,
   workspaceId,
+  allowedRoles,
   initialLink,
   onCreated,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspaceId: string;
+  /** The roles this user can invite (see INVITE_ROLES). */
+  allowedRoles: readonly Role[];
   initialLink?: InvitationCreated;
   onCreated: (inv: InvitationCreated) => void;
 }) {
@@ -54,6 +57,7 @@ export function InviteDialog({
         ) : (
           <InviteForm
             workspaceId={workspaceId}
+            allowedRoles={allowedRoles}
             onCancel={() => onOpenChange(false)}
             onCreated={(inv) => {
               setCreated(inv);
@@ -68,10 +72,12 @@ export function InviteDialog({
 
 function InviteForm({
   workspaceId,
+  allowedRoles,
   onCancel,
   onCreated,
 }: {
   workspaceId: string;
+  allowedRoles: readonly Role[];
   onCancel: () => void;
   onCreated: (inv: InvitationCreated) => void;
 }) {
@@ -117,7 +123,7 @@ function InviteForm({
 
       <fieldset className="grid gap-2">
         <legend className="mb-1.5 text-[13px] font-medium">Role</legend>
-        {ROLES.map((r) => (
+        {ROLES.filter((r) => allowedRoles.includes(r.role)).map((r) => (
           <label
             key={r.role}
             className={cn(

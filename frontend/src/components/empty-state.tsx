@@ -8,7 +8,6 @@ interface PageShellProps {
   title: string;
   description: string;
   emptyText?: string;
-  tabs?: React.ReactNode;
 }
 
 /** Empty box shown when a list has no items yet. */
@@ -25,10 +24,10 @@ export function EmptyState({ text, children }: { text: string; children?: React.
 }
 
 /** Placeholder page: header plus an empty state. */
-export function EmptyPage({ title, description, emptyText = "Nothing here yet.", tabs }: PageShellProps) {
+export function EmptyPage({ title, description, emptyText = "Nothing here yet." }: PageShellProps) {
   return (
     <>
-      <PageHeader title={title} description={description} tabs={tabs} />
+      <PageHeader title={title} description={description} />
       <EmptyState text={emptyText} />
     </>
   );

@@ -4,17 +4,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import {
-  CalendarRange,
-  FolderKanban,
-  LayoutGrid,
-  List,
-  Settings,
-  SquareKanban,
-  Users,
-  UsersRound,
-  type LucideIcon,
-} from "lucide-react";
+import { FolderKanban, LayoutGrid, Settings, UsersRound, type LucideIcon } from "lucide-react";
 
 import { initials } from "@/components/ui/avatar-stack";
 import { useAuth } from "@/lib/auth";
@@ -32,16 +22,6 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     items: [
       { href: "/dashboard", label: "Dashboard", icon: LayoutGrid },
       { href: "/projects", label: "Projects", icon: FolderKanban },
-    ],
-  },
-  {
-    // Temporary: these move into per-project tabs once /projects/[id] exists.
-    title: "Views",
-    items: [
-      { href: "/board", label: "Board", icon: SquareKanban },
-      { href: "/list", label: "List", icon: List },
-      { href: "/timeline", label: "Timeline", icon: CalendarRange },
-      { href: "/workload", label: "Workload", icon: Users },
     ],
   },
 ];

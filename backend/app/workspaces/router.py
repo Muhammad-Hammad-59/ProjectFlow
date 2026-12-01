@@ -43,7 +43,7 @@ def get_workspace(membership: AnyMember, db: Db) -> WorkspaceOut:
 
 @router.patch("/{workspace_id}")
 def update_workspace(data: WorkspaceUpdate, admin: Admin, user: CurrentUser, db: Db) -> WorkspaceOut:
-    out = service.update(db, user, db.get(Workspace, admin.workspace_id), data)
+    out = service.update(db, user, admin.workspace_id, data)
     db.commit()
     return out
 

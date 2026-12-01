@@ -12,6 +12,8 @@ export interface NavTab {
   href: string;
   label: string;
   icon: LucideIcon;
+  /** Only active on exactly this page, not on pages below it. */
+  exact?: boolean;
 }
 
 /** Underlined tabs that switch routes (same look as ui/tabs "line"). */
@@ -19,8 +21,8 @@ export function NavTabs({ tabs, label }: { tabs: NavTab[]; label: string }) {
   const pathname = usePathname();
   return (
     <nav aria-label={label} className="flex gap-6 overflow-x-auto">
-      {tabs.map(({ href, label: text, icon: Icon }) => {
-        const active = pathname === href || pathname.startsWith(`${href}/`);
+      {tabs.map(({ href, label: text, icon: Icon, exact }) => {
+        const active = pathname === href || (!exact && pathname.startsWith(`${href}/`));
         return (
           <Link
             key={href}

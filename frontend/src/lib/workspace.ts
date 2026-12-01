@@ -1,4 +1,7 @@
+// Workspace API client: types, workspacesApi calls, the saved workspace, and slug and date helpers.
+
 import { api } from "@/lib/api";
+import { stripAccents } from "@/lib/utils";
 
 export type Role = "admin" | "manager" | "member" | "viewer";
 
@@ -45,10 +48,7 @@ export const workspacesApi = {
 
 /** "Acme Studio!" → "acme-studio". Matches the server's slug rule. */
 export function slugify(name: string): string {
-  return name
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
+  return stripAccents(name.toLowerCase())
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48)

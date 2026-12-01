@@ -61,8 +61,9 @@ export function AvatarStack({
   const rest = names.length - shown.length
   return (
     <span className="flex items-center -space-x-1.5">
-      {shown.map((n) => (
-        <Avatar key={n} name={n} size={size} />
+      {shown.map((n, i) => (
+        // Two people can share a name, so the name alone isn't a unique key.
+        <Avatar key={`${n}-${i}`} name={n} size={size} />
       ))}
       {rest > 0 && (
         <span

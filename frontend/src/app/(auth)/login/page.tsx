@@ -5,7 +5,7 @@
 import { Mail } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense, useLayoutEffect, useState } from "react";
 
 import { AuthHeading } from "@/components/auth-form";
 import { Field, FormAlert } from "@/components/ui/form";
@@ -33,6 +33,18 @@ function LoginForm() {
   const next = useSearchParams().get("next");
   const [error, setError] = useState<LoginError | null>(null);
   const [pending, setPending] = useState(false);
+
+  // Next.js keeps hidden pages in memory. Clear this one, so the password isn't left
+  // behind and the button works the next time it's shown.
+  useLayoutEffect(
+    () => () => {
+      setEmail("");
+      setPassword("");
+      setError(null);
+      setPending(false);
+    },
+    [],
+  );
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();

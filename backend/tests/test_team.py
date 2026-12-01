@@ -1,77 +1,12 @@
+"""Team routes: inviting, joining, members, and who may call each route."""
 import uuid
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 
 import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import delete, select, update
+from sqlalchemy import select
 
-from app.db.models import ActivityLog, Invitation, Membership, User, Workspace
+from app.db.models import ActivityLog, Invitation, Membership
 from app.db.session import SessionLocal
-from app.main import app
-
-PASSWORD = "correct-horse-battery"
-
-
-@dataclass
-class Person:
-    id: str
-    email: str
-    headers: dict
-
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
-@pytest.fixture
-def person(client):
-    """Make users; afterwards delete their workspaces first (last-admin trigger), then them."""
-    made: list[str] = []
-
-    def _make(name="Sara Khan", email=None) -> Person:
-        email = email or f"team-{uuid.uuid4().hex[:10]}@acme-test.com"
-        made.append(email)
-        r = client.post("/api/auth/signup", json={"email": email, "password": PASSWORD, "full_name": name})
-        assert r.status_code == 201
-        body = r.json()
-        return Person(body["user"]["id"], email, {"Authorization": f"Bearer {body['access_token']}"})
-
-    yield _make
-    with SessionLocal() as db:
-        ids = list(db.scalars(select(User.id).where(User.email.in_(made))))
-        db.execute(delete(Workspace).where(Workspace.created_by.in_(ids)))
-        db.execute(delete(User).where(User.id.in_(ids)))
-        db.commit()
-
-
-@pytest.fixture
-def team(client, person):
-    """An admin with a workspace, plus a member and a viewer who joined by invite."""
-    admin = person("Sara Admin")
-    ws = client.post("/api/workspaces", json={"name": "Acme", "slug": f"acme-{uuid.uuid4().hex[:8]}"},
-                     headers=admin.headers).json()
-    people = {"admin": admin}
-    for role in ("member", "viewer"):
-        p = person(f"{role.title()} Person")
-        join(client, ws["id"], admin, p, role)
-        people[role] = p
-    return ws["id"], people
-
-
-def invite(client, ws_id, by: Person, email, role="member"):
-    return client.post(f"/api/workspaces/{ws_id}/invitations", json={"email": email, "role": role},
-                       headers=by.headers)
-
-
-def join(client, ws_id, by: Person, p: Person, role):
-    """`by` invites `p`, who accepts."""
-    token = invite(client, ws_id, by, p.email, role).json()["token"]
-    r = client.post(f"/api/invitations/{token}/accept", headers=p.headers)
-    assert r.status_code == 200 and r.json()["role"] == role
-
+from tests.api_fixtures import expire, invite, join, saved_state
 
 # ---------- inviting and joining ----------
 
@@ -129,10 +64,7 @@ def test_expired_invite(client, person, team):
     ws_id, p = team
     ali = person("Ali")
     body = invite(client, ws_id, p["admin"], ali.email).json()
-    with SessionLocal() as db:
-        db.execute(update(Invitation).where(Invitation.id == uuid.UUID(body["id"]))
-                   .values(expires_at=datetime.now(UTC) - timedelta(seconds=1)))
-        db.commit()
+    expire(body["id"])
     assert client.get(f"/api/invitations/{body['token']}").json()["status"] == "expired"
     r = client.post(f"/api/invitations/{body['token']}/accept", headers=ali.headers)
     assert r.status_code == 410 and r.json()["detail"] == "This invite link has expired"
@@ -176,19 +108,20 @@ def test_invite_invalid_email(client, team, email):
     assert invite(client, ws_id, p["admin"], email).status_code == 422
 
 
-def test_cannot_invite_as_owner(client, team):
+@pytest.mark.parametrize("by", ["admin", "manager"])
+def test_cannot_invite_as_owner(client, team, by):
     ws_id, p = team
-    assert invite(client, ws_id, p["admin"], "new@acme-test.com", "owner").status_code == 422
+    assert invite(client, ws_id, p[by], "new@acme-test.com", "owner").status_code == 422
 
 
 # ---------- members ----------
 
-@pytest.mark.parametrize("role", ["admin", "member", "viewer"])
+@pytest.mark.parametrize("role", ["admin", "manager", "member", "viewer"])
 def test_every_member_can_list_members(client, team, role):
     ws_id, p = team
     r = client.get(f"/api/workspaces/{ws_id}/members", headers=p[role].headers)
     assert r.status_code == 200
-    assert {m["role"] for m in r.json()} == {"admin", "member", "viewer"}
+    assert {m["role"] for m in r.json()} == {"admin", "manager", "member", "viewer"}
 
 
 def test_admin_changes_role_and_it_is_logged(client, team):
@@ -261,11 +194,18 @@ def test_unknown_member(client, team):
 
 # ---------- role checks on every route ----------
 
-def admin_only_calls(ws_id, target_id, inv_id):
+def admin_only_calls(ws_id, target_id):
     base = f"/api/workspaces/{ws_id}"
     return [
         ("PATCH", f"{base}/members/{target_id}", {"role": "viewer"}),
         ("DELETE", f"{base}/members/{target_id}", None),
+    ]
+
+
+def invite_calls(ws_id, inv_id):
+    """The invite management routes: admins and managers only."""
+    base = f"/api/workspaces/{ws_id}"
+    return [
         ("GET", f"{base}/invitations", None),
         ("POST", f"{base}/invitations", {"email": "new@acme-test.com", "role": "member"}),
         ("POST", f"{base}/invitations/{inv_id}/renew", None),
@@ -274,22 +214,31 @@ def admin_only_calls(ws_id, target_id, inv_id):
 
 
 @pytest.mark.parametrize("role", ["manager", "member", "viewer"])
-def test_non_admins_get_403_on_every_admin_route(client, person, team, role):
+def test_non_admins_get_403_on_every_admin_route(client, team, role):
     ws_id, p = team
-    if role == "manager":
-        p["manager"] = person("Mona Manager")
-        join(client, ws_id, p["admin"], p["manager"], "manager")
-    inv_id = invite(client, ws_id, p["admin"], "pending@acme-test.com").json()["id"]
-    for method, url, body in admin_only_calls(ws_id, p["member"].id, inv_id):
+    for method, url, body in admin_only_calls(ws_id, p["member"].id):
         r = client.request(method, url, json=body, headers=p[role].headers)
         assert r.status_code == 403, (method, url, r.status_code)
+
+
+@pytest.mark.parametrize("role", ["member", "viewer"])
+def test_members_and_viewers_get_403_on_every_invite_route(client, team, role):
+    ws_id, p = team
+    inv_id = invite(client, ws_id, p["admin"], "pending@acme-test.com").json()["id"]
+    before = saved_state(ws_id)
+    for method, url, body in invite_calls(ws_id, inv_id):
+        r = client.request(method, url, json=body, headers=p[role].headers)
+        assert r.status_code == 403, (method, url, r.status_code)
+    assert saved_state(ws_id) == before
 
 
 def test_outsiders_get_404_on_every_workspace_route(client, person, team):
     ws_id, p = team
     outsider = person("Outsider")
     inv_id = invite(client, ws_id, p["admin"], "pending@acme-test.com").json()["id"]
-    calls = admin_only_calls(ws_id, p["member"].id, inv_id) + [("GET", f"/api/workspaces/{ws_id}/members", None)]
+    calls = admin_only_calls(ws_id, p["member"].id) + invite_calls(ws_id, inv_id) + [
+        ("GET", f"/api/workspaces/{ws_id}/members", None),
+    ]
     for method, url, body in calls:
         r = client.request(method, url, json=body, headers=outsider.headers)
         assert r.status_code == 404, (method, url, r.status_code)
@@ -299,7 +248,7 @@ def test_every_team_route_requires_login(client, team):
     """Except the invite preview, which is public (see test_invite_preview_and_accept)."""
     ws_id, p = team
     inv = invite(client, ws_id, p["admin"], "pending@acme-test.com").json()
-    calls = admin_only_calls(ws_id, p["member"].id, inv["id"]) + [
+    calls = admin_only_calls(ws_id, p["member"].id) + invite_calls(ws_id, inv["id"]) + [
         ("GET", f"/api/workspaces/{ws_id}/members", None),
         ("POST", f"/api/invitations/{inv['token']}/accept", None),
     ]

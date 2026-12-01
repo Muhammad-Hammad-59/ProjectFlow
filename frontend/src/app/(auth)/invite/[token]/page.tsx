@@ -5,7 +5,7 @@
 import { Mail, User as UserIcon } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useLayoutEffect, useState } from "react";
 
 import { AuthHeading } from "@/components/auth-form";
 import { Field, FormAlert } from "@/components/ui/form";
@@ -61,6 +61,10 @@ function InviteContent() {
     };
   }, [token]);
 
+  // Someone may log in while this page is hidden. Forget who was logged in, so it says
+  // "Loading invite…" until it has checked again, instead of showing the wrong form.
+  useLayoutEffect(() => () => setSession(undefined), []);
+
   function enter(workspaceId: string) {
     saveWorkspaceId(workspaceId);
     router.replace("/projects");
@@ -108,7 +112,8 @@ function InviteContent() {
               await api.post("/auth/logout");
             } finally {
               setAccessToken(null);
-              setSession(null);
+              // Reload the whole page, for the same reason as logout() in lib/auth.tsx.
+              window.location.reload();
             }
           }}
         >
@@ -164,6 +169,10 @@ function Invalid({ title, card }: { title: string; card?: React.ReactNode }) {
 function useAccept(token: string, onJoined: (id: string) => void) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+
+  // Joining leaves `pending` on. Next.js keeps hidden pages in memory, so turn it off there.
+  useLayoutEffect(() => () => setPending(false), []);
+
   async function accept(before?: () => Promise<void>) {
     setError(null);
     setPending(true);
@@ -221,6 +230,9 @@ function SignupAndJoin({
   const [password, setPassword] = useState("");
   const { error, pending, accept } = useAccept(token, onJoined);
   const next = encodeURIComponent(`/invite/${token}`);
+
+  // Next.js keeps hidden pages in memory. Don't leave the password in this one.
+  useLayoutEffect(() => () => setPassword(""), []);
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
