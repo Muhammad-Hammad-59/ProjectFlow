@@ -11,6 +11,7 @@ import { AvatarStack } from "@/components/ui/avatar-stack";
 import { Badge } from "@/components/ui/badge";
 import { errorMessage } from "@/lib/api";
 import { projectsApi, type Project } from "@/lib/projects";
+import { ROLE_LABEL } from "@/lib/team";
 
 /**
  * Give it a `key` with the workspace and tab, so one list never shows under
@@ -83,7 +84,7 @@ export function ProjectList({
 // ---- card ----
 
 function ProjectCard({ project }: { project: Project }) {
-  const { managers } = project;
+  const managers = project.people.filter((p) => p.role === "manager");
   return (
     <article className="card-glow glow-peach relative flex h-full flex-col gap-4 rounded-2xl bg-card p-5 shadow-card transition-shadow hover:shadow-pop has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-brand">
       <div className="flex min-h-8 items-center justify-between gap-3">
@@ -112,6 +113,9 @@ function ProjectCard({ project }: { project: Project }) {
         )}
       </div>
 
+      {project.my_role !== "admin" && (
+        <p className="text-xs text-muted-foreground">Your role: {ROLE_LABEL[project.my_role]}</p>
+      )}
       <ProjectDates project={project} className="border-t border-border pt-4 text-xs" />
     </article>
   );

@@ -27,7 +27,8 @@ def lock_memberships(
     Anyone who has left is missing from the result.
 
     Lock order, to avoid deadlocks: the invite or project first (if there is one), then every
-    membership the request needs in one call, then make changes. Use `for_change=True` to change
+    membership the request needs in one call, then project roles in project id order, then tasks
+    in id order, then make other changes. Use `for_change=True` to change
     or remove any of them. Never lock them normally first and then again with `for_change`:
     two requests doing that would wait for each other.
     """

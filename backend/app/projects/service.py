@@ -1,9 +1,8 @@
-"""Creating, viewing, editing, archiving and restoring projects, and assigning their managers.
+"""Creating, viewing, editing, archiving and restoring projects, and managing their people.
 
-Every project query is limited to one workspace and leaves out templates.
+app/projects/access.py decides who can see or change a project, and does the locking.
 Edit, archive and restore need a project that is already locked: see `ManagedProject`.
-The other changes take their own locks: see `lock_memberships` in app/workspaces/service.py.
-The team service uses this one, so never import it here.
+Tasks will use this file, so never import app/tasks or app/team here.
 """
 import uuid
 from collections import defaultdict
@@ -12,90 +11,36 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import Select, and_, delete, select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from app.db.activity import apply_changes, log_activity
 from app.db.errors import flush_or_conflict
-from app.db.models import Membership, Project, ProjectManager, User
-from app.projects.schemas import ProjectCreate, ProjectManagerOut, ProjectOut, ProjectUpdate
-from app.workspaces.deps import require_admin, require_member
-from app.workspaces.service import lock_caller, lock_memberships, target_or_404
+from app.db.models import Membership, Project, ProjectMember, User
+from app.projects import access
+from app.projects.access import MANAGE_PROJECT, effective_role
+from app.projects.schemas import (
+    ProjectCreate,
+    ProjectOut,
+    ProjectPersonOut,
+    ProjectRole,
+    ProjectUpdate,
+)
+from app.workspaces.deps import require_admin
+from app.workspaces.service import lock_caller, target_or_404
 
-NOT_A_MANAGER = "Only people with the manager role can be assigned."
 PROJECT_CONFLICTS = {
     "projects_key_per_workspace": "Another project already uses this key. It may be archived.",
     "projects_dates_order": "The target end date can't be before the start date.",
-    # assign_manager checks this first, so these are only a safety net.
-    "project_managers_role": NOT_A_MANAGER,
-    "project_managers_member_fkey": NOT_A_MANAGER,
 }
 
 
-# ---------- loading ----------
+# ---------- loading and rules ----------
 
-def _projects(ws_id: uuid.UUID) -> Select[tuple[Project]]:
-    return select(Project).where(Project.workspace_id == ws_id, Project.is_template.is_(False))
-
-
-def get_project(db: Session, ws_id: uuid.UUID, project_id: uuid.UUID, *, lock: bool = False) -> Project:
-    """The only way to load one project, active or archived. 404 for templates and other workspaces.
-
-    Use `lock=True` before changing it, so other changes to the project wait for this one.
-    """
-    query = _projects(ws_id).where(Project.id == project_id)
-    if lock:
-        # key_share makes this FOR NO KEY UPDATE. FOR UPDATE would also block new rows that
-        # point at the project, such as log rows, and could deadlock with a role change.
-        # populate_existing: without it, a project this session already loaded keeps its old values.
-        query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
-    project = db.scalar(query)
-    if project is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
-    return project
-
-
-def list_projects(db: Session, ws_id: uuid.UUID, *, archived: bool) -> list[Project]:
-    """Either the active projects or the archived ones, never both."""
+def list_projects(db: Session, caller: Membership, *, archived: bool) -> list[Project]:
+    """The caller's active projects or archived ones, never both."""
     matches = Project.archived_at.is_not(None) if archived else Project.archived_at.is_(None)
-    return list(db.scalars(_projects(ws_id).where(matches).order_by(Project.name, Project.id)))
-
-
-# ---------- managers and rules ----------
-
-def _managers_by_project(
-    db: Session, ws_id: uuid.UUID, project_ids: list[uuid.UUID],
-) -> dict[uuid.UUID, list[ProjectManagerOut]]:
-    """One query for all the projects, not one each.
-
-    Only includes people whose current role is manager. An assignment can outlive a role
-    change, and must not give access after it.
-    """
-    rows = db.execute(
-        select(ProjectManager.project_id, User.id, User.full_name)
-        .join(User, User.id == ProjectManager.user_id)
-        .join(Membership, and_(Membership.workspace_id == ProjectManager.workspace_id,
-                               Membership.user_id == ProjectManager.user_id))
-        .where(ProjectManager.workspace_id == ws_id, ProjectManager.project_id.in_(project_ids),
-               Membership.role == "manager")
-        .order_by(User.full_name, User.id)
-    )
-    managers: dict[uuid.UUID, list[ProjectManagerOut]] = defaultdict(list)
-    for project_id, user_id, full_name in rows:
-        managers[project_id].append(ProjectManagerOut(user_id=user_id, full_name=full_name))
-    return managers
-
-
-def _can_manage(caller: Membership, managers: list[ProjectManagerOut]) -> bool:
-    """The one rule behind both `can_manage` in responses and the check on every write."""
-    return caller.role == "admin" or any(m.user_id == caller.user_id for m in managers)
-
-
-def require_can_manage(db: Session, caller: Membership, project: Project) -> None:
-    """403 unless the caller is an admin or manages this project. Always reads the current assignments."""
-    managers = _managers_by_project(db, caller.workspace_id, [project.id])[project.id]
-    if not _can_manage(caller, managers):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "You can only manage projects assigned to you")
+    return list(db.scalars(access.visible_projects(caller).where(matches).order_by(Project.name, Project.id)))
 
 
 def require_active(project: Project) -> None:
@@ -107,23 +52,51 @@ def require_active(project: Project) -> None:
 # ---------- output ----------
 
 def to_out_list(db: Session, caller: Membership, projects: Sequence[Project]) -> list[ProjectOut]:
-    """`caller` is the caller's membership in the projects' workspace. It decides `can_manage`."""
+    """`caller` is the caller's membership in the projects' workspace. It decides `my_role`.
+
+    Leaves out any project they lost access to after it was loaded.
+    """
     if not projects:
         return []
-    managers = _managers_by_project(db, caller.workspace_id, [p.id for p in projects])
-    return [
-        ProjectOut(
+    # One query for all the projects, not one each.
+    rows = db.execute(
+        select(ProjectMember.project_id, ProjectMember.role, Membership.role, User.id, User.full_name)
+        .join(User, User.id == ProjectMember.user_id)
+        .join(Membership, and_(Membership.workspace_id == ProjectMember.workspace_id,
+                               Membership.user_id == ProjectMember.user_id))
+        .where(ProjectMember.workspace_id == caller.workspace_id,
+               ProjectMember.project_id.in_([p.id for p in projects]))
+        .order_by(User.full_name, User.id)
+    )
+    people: dict[uuid.UUID, list[ProjectPersonOut]] = defaultdict(list)
+    saved: dict[uuid.UUID, str] = {}  # the caller's saved role in each project
+    for project_id, project_role, workspace_role, user_id, full_name in rows:
+        if user_id == caller.user_id:
+            saved[project_id] = project_role
+        role = effective_role(workspace_role, project_role)
+        if role != "admin":  # an admin can still have an old saved role, which doesn't count
+            people[project_id].append(ProjectPersonOut(user_id=user_id, full_name=full_name, role=role))
+
+    out = []
+    for p in projects:
+        my_role = effective_role(caller.role, saved.get(p.id))
+        if my_role is None:
+            continue
+        out.append(ProjectOut(
             id=p.id, key=p.key, name=p.name, description=p.description, start_date=p.start_date,
             target_end_date=p.target_end_date, projected_end_date=p.projected_end_date,
-            archived_at=p.archived_at, version=p.version, managers=managers[p.id],
-            can_manage=_can_manage(caller, managers[p.id]),
-        )
-        for p in projects
-    ]
+            archived_at=p.archived_at, version=p.version, people=people[p.id],
+            my_role=my_role, can_manage=my_role in MANAGE_PROJECT.roles,
+        ))
+    return out
 
 
 def to_out(db: Session, caller: Membership, project: Project) -> ProjectOut:
-    return to_out_list(db, caller, [project])[0]
+    """404 if the caller lost access after the project was loaded."""
+    out = to_out_list(db, caller, [project])
+    if not out:
+        raise access.not_found()
+    return out[0]
 
 
 # ---------- changes ----------
@@ -183,54 +156,43 @@ def restore_project(db: Session, actor: User, project: Project) -> None:
         # changed while it was archived.
 
 
-# ---------- assigning managers ----------
+# ---------- people ----------
 
-# Each log row names the one person added or removed. A full list could be out of date,
-# because role changes clear assignments without locking the projects.
+def _require_can_change(caller_role: str, *roles: str | None) -> None:
+    """Project managers can't touch the manager role. Pass the person's current role and any
+    new one: checking only one would let a manager demote another manager, or promote a member."""
+    if caller_role != "admin" and "manager" in roles:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admins can add, change or remove project managers")
 
-def assign_manager(
-    db: Session, actor: User, ws_id: uuid.UUID, project_id: uuid.UUID, user_id: uuid.UUID,
+
+def set_person_role(
+    db: Session, actor: User, caller: Membership, project_id: uuid.UUID, user_id: uuid.UUID, role: ProjectRole,
 ) -> Project:
-    """Does nothing if they're already assigned. The project's version doesn't change."""
-    project = get_project(db, ws_id, project_id, lock=True)
-    members = lock_memberships(db, ws_id, [actor.id, user_id])
-    require_admin(require_member(members.get(actor.id)))
-    require_active(project)
-    if target_or_404(members, user_id).role != "manager":
-        raise HTTPException(status.HTTP_409_CONFLICT, NOT_A_MANAGER)
-    if db.get(ProjectManager, (project_id, user_id)) is None:
-        db.add(ProjectManager(workspace_id=ws_id, project_id=project_id, user_id=user_id))
-        _save_and_log(db, actor, project, "updated", {"manager": {"old": None, "new": str(user_id)}})
-    return project
+    """Add someone to the project, or change their role. The project's version doesn't change."""
+    locked = access.lock_project(db, caller, project_id, allowed=MANAGE_PROJECT, also=[user_id])
+    require_active(locked.project)
+    target = target_or_404(locked.members, user_id)
+    current = effective_role(target.role, access.saved_role(db, project_id, user_id))
+    _require_can_change(locked.role, current, role)
+    if target.role == "admin":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Admins already have access to every project.")
+    if target.role == "viewer" and role != "viewer":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Workspace viewers can only be viewers in projects.")
+    access.set_project_role(db, actor, locked.project, user_id, role)
+    return locked.project
 
 
-def unassign_manager(
-    db: Session, actor: User, ws_id: uuid.UUID, project_id: uuid.UUID, user_id: uuid.UUID,
+def remove_person(
+    db: Session, actor: User, caller: Membership, project_id: uuid.UUID, user_id: uuid.UUID,
 ) -> None:
-    project = get_project(db, ws_id, project_id, lock=True)
-    require_admin(lock_caller(db, ws_id, actor.id))
-    require_active(project)
-    if not clear_assignments(db, actor, ws_id, user_id, project_id=project_id):
+    """Their tasks in this project become unassigned."""
+    locked = access.lock_project(db, caller, project_id, allowed=MANAGE_PROJECT, also=[user_id])
+    require_active(locked.project)
+    target = locked.members.get(user_id)
+    saved = access.saved_role(db, project_id, user_id)
+    # Removing an admin's old saved role must not unassign their tasks, because they still have access.
+    if target is None or target.role == "admin" or saved is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This person is not assigned to the project")
-
-
-def clear_assignments(
-    db: Session, actor: User, ws_id: uuid.UUID, user_id: uuid.UUID, *, project_id: uuid.UUID | None = None,
-) -> int:
-    """Remove and log someone's assignments: all of them, or only the one for `project_id`.
-    Returns how many were removed.
-
-    The team service calls this when someone stops being a manager or leaves. That includes
-    archived projects, because it removes access instead of changing the project.
-    """
-    query = delete(ProjectManager).where(ProjectManager.workspace_id == ws_id, ProjectManager.user_id == user_id)
-    if project_id is not None:
-        query = query.where(ProjectManager.project_id == project_id)
-    # Log only the rows this DELETE removed. If someone else removes one at the same moment,
-    # only one of us gets it back, so it's logged once.
-    removed = sorted(db.scalars(query.returning(ProjectManager.project_id)))
-    for removed_id in removed:
-        log_activity(db, ws_id, actor, "project", removed_id, "updated",
-                     {"manager": {"old": str(user_id), "new": None}}, project_id=removed_id)
-    db.flush()
-    return len(removed)
+    _require_can_change(locked.role, effective_role(target.role, saved))
+    access.remove_access(db, actor, locked.project.workspace_id, user_id, project_id=project_id,
+                         request_id=uuid.uuid4())

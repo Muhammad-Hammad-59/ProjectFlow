@@ -5,7 +5,7 @@
 
 import { Archive, ArchiveRestore, Pencil } from "lucide-react";
 import Link from "next/link";
-import { use, useLayoutEffect, useState } from "react";
+import { use, useLayoutEffect, useRef, useState } from "react";
 
 import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
 import { LoadError } from "@/components/load-error";
@@ -19,6 +19,7 @@ import { errorMessage } from "@/lib/api";
 import { useWorkspace } from "@/lib/auth";
 import { ProjectProvider, useProject, type ProjectFallbackProps } from "@/lib/project-context";
 import { projectsApi } from "@/lib/projects";
+import { tasksApi, type Task } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 
 // ---- loading ----
@@ -56,7 +57,7 @@ function ProjectFallback({ failure, onRetry }: ProjectFallbackProps) {
       <>
         <PageHeader
           title="Project not found"
-          description="The link may be wrong, or the project may be in another workspace."
+          description="The link may be wrong, or you may not have access to this project."
         />
         <Link href="/projects" className={cn(buttonVariants({ variant: "outline" }), "self-start")}>
           Back to projects
@@ -81,6 +82,8 @@ function ProjectFrame({ urlId, children }: { urlId: string; children: React.Reac
   const [edit, setEdit] = useState({ key: 0, open: false });
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [hides, setHides] = useState(0); // how many times this page has been hidden
+  const hidden = useRef(0); // the same count, readable inside a check that is still running
+  const [checking, setChecking] = useState(false);
 
   // Next.js keeps this page's state when it hides it. Close the dialogs, so they
   // aren't still open, or showing an old error, when the user comes back.
@@ -89,14 +92,29 @@ function ProjectFrame({ urlId, children }: { urlId: string; children: React.Reac
       setEdit((e) => ({ key: e.key + 1, open: false }));
       setConfirm(null);
       setHides((n) => n + 1);
+      hidden.current += 1;
     },
     [],
   );
 
-  function askArchive() {
+  /** Warns about unfinished work first, but never blocks archiving. */
+  async function askArchive() {
+    const hiddenBefore = hidden.current;
+    setChecking(true);
+    let warning: string;
+    try {
+      // Load the latest tasks: the ones on screen may be out of date, or not loaded at all.
+      warning = unfinishedWarning(await tasksApi.list(ws.id, project.id));
+    } catch {
+      warning = "Couldn't check for unfinished tasks. ";
+    } finally {
+      setChecking(false);
+    }
+    // The user left while it was checking: a dialog appearing later would be a surprise.
+    if (hidden.current !== hiddenBefore) return;
     setConfirm({
       title: "Archive this project?",
-      body: `${project.name} will move to Archived and become read-only. You can restore it later.`,
+      body: `${warning}${project.name} will move to Archived and become read-only. You can restore it later.`,
       confirmLabel: "Archive",
       run: async () => setProject(await projectsApi.archive(ws.id, project.id)),
     });
@@ -129,9 +147,9 @@ function ProjectFrame({ urlId, children }: { urlId: string; children: React.Reac
                 <Pencil />
                 Edit
               </Button>
-              <Button variant="outline" onClick={askArchive}>
+              <Button variant="outline" disabled={checking} onClick={askArchive}>
                 <Archive />
-                Archive
+                {checking ? "Checking…" : "Archive"}
               </Button>
             </>
           )
@@ -165,6 +183,16 @@ function ProjectFrame({ urlId, children }: { urlId: string; children: React.Reac
       <ConfirmDialog key={`confirm-${hides}`} request={confirm} onClose={() => setConfirm(null)} />
     </>
   );
+}
+
+/**
+ * Counts only tasks without subtasks, so a parent and its subtasks aren't counted twice.
+ * Empty when everything is done.
+ */
+function unfinishedWarning(tasks: readonly Task[]): string {
+  const open = tasks.filter((t) => t.subtasks_total === 0 && t.status !== "done").length;
+  if (open === 0) return "";
+  return open === 1 ? "1 task isn't done. " : `${open} tasks aren't done. `;
 }
 
 function ArchivedNotice() {

@@ -8,7 +8,7 @@ import { ApiError, errorMessage } from "@/lib/api";
 import { projectsApi, type Project } from "@/lib/projects";
 
 export interface ProjectFailure {
-  /** The project doesn't exist, is in another workspace, or the id is badly formed. */
+  /** The project doesn't exist, you can't see it, or the id is badly formed. */
   notFound: boolean;
   message: string;
 }

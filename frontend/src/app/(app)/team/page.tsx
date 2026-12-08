@@ -1,6 +1,6 @@
 "use client";
 
-// Team page: everyone sees members and roles. Admins and managers handle invites
+// Team page: everyone sees members and their workspace roles. Each project also has its own roles. Admins and managers handle invites
 // (managers: member and viewer only). Only admins change roles or remove people.
 
 import { Mail, Plus, Trash2 } from "lucide-react";
@@ -47,6 +47,7 @@ export default function TeamPage() {
   const [dialog, setDialog] = useState<{ key: number; open: boolean; link?: InvitationCreated }>({ key: 0, open: false });
   const [rowError, setRowError] = useState<string | null>(null);
   const [renewing, setRenewing] = useState(false);
+  const [changingRole, setChangingRole] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -70,20 +71,34 @@ export default function TeamPage() {
     setDialog((d) => ({ key: d.key + 1, open: true, link }));
   }
 
-  function askRoleChange(m: Member, role: Role) {
+  async function saveRole(m: Member, role: Role) {
+    const updated = await teamApi.changeRole(ws.id, m.user_id, role);
+    setMembers((list) => list?.map((x) => (x.user_id === m.user_id ? updated : x)) ?? null);
+    if (m.user_id === user.id) upsertWorkspace({ ...ws, role });
+  }
+
+  /** Asks first if the change affects their projects or tasks. Otherwise, saves straight away. */
+  async function handleRoleChange(m: Member, role: Role) {
+    setRowError(null);
     const self = m.user_id === user.id;
-    setConfirm({
-      title: `Make ${self ? "yourself" : m.full_name} ${roleWithArticle(role)}?`,
-      body: self
-        ? `You will become ${roleWithArticle(role)} in ${ws.name}. Another admin would have to change it back.`
-        : `${m.full_name} will be ${roleWithArticle(role)} in ${ws.name}.`,
-      confirmLabel: "Change role",
-      run: async () => {
-        const updated = await teamApi.changeRole(ws.id, m.user_id, role);
-        setMembers((list) => list?.map((x) => (x.user_id === m.user_id ? updated : x)) ?? null);
-        if (self) upsertWorkspace({ ...ws, role });
-      },
-    });
+    const effect = roleChangeEffect(m.role, role, self);
+    if (effect) {
+      setConfirm({
+        title: `Make ${self ? "yourself" : m.full_name} ${roleWithArticle(role)}?`,
+        body: self ? `${effect} Another admin would have to change your role back.` : effect,
+        confirmLabel: "Change role",
+        run: () => saveRole(m, role),
+      });
+      return;
+    }
+    setChangingRole(true);
+    try {
+      await saveRole(m, role);
+    } catch (err) {
+      setRowError(`Couldn't change ${m.full_name}'s role. ${errorMessage(err)}`);
+    } finally {
+      setChangingRole(false);
+    }
   }
 
   function askRemove(m: Member) {
@@ -130,7 +145,7 @@ export default function TeamPage() {
     <>
       <PageHeader
         title="Team"
-        description={`People in ${ws.name} and what they can do.`}
+        description={`People in ${ws.name} and their workspace roles. Each project also has its own roles.`}
         actions={
           canInvite && (
             <Button onClick={() => openInvite()}>
@@ -165,9 +180,10 @@ export default function TeamPage() {
                     <span className="hidden truncate text-muted-foreground md:block">{m.email}</span>
                     {isAdmin ? (
                       <Select
-                        aria-label={`Role for ${m.full_name}`}
+                        aria-label={`Workspace role for ${m.full_name}`}
                         value={m.role}
-                        onChange={(e) => askRoleChange(m, e.target.value as Role)}
+                        disabled={changingRole}
+                        onChange={(e) => handleRoleChange(m, e.target.value as Role)}
                       >
                         {ROLES.map((r) => (
                           <option key={r.role} value={r.role}>{r.label}</option>
@@ -233,17 +249,22 @@ export default function TeamPage() {
           </Panel>
         )}
 
-        <Panel title="What each role can do">
-          <dl className="grid gap-x-6 gap-y-2 px-5 py-4 sm:grid-cols-[6rem_1fr]">
+        <Panel title="What each workspace role can do">
+          <dl className="grid gap-x-6 gap-y-2 px-5 pt-4 sm:grid-cols-[6rem_1fr]">
             <dt className="font-medium">Admin</dt>
-            <dd className="text-muted-foreground">Everything, plus team, roles and workspace settings</dd>
+            <dd className="text-muted-foreground">Everything in every project, plus the team, roles and workspace settings</dd>
             <dt className="font-medium">Manager</dt>
-            <dd className="text-muted-foreground">Edit, archive and restore assigned projects; invite members and viewers; work on tasks; comment</dd>
+            <dd className="text-muted-foreground">Invite members and viewers; can have any role in a project</dd>
             <dt className="font-medium">Member</dt>
-            <dd className="text-muted-foreground">Create and edit tasks and links; comment</dd>
+            <dd className="text-muted-foreground">Can have any role in a project</dd>
             <dt className="font-medium">Viewer</dt>
-            <dd className="text-muted-foreground">Read only</dd>
+            <dd className="text-muted-foreground">Can only be a viewer in a project</dd>
           </dl>
+          <p className="px-5 pt-3 pb-4 text-muted-foreground">
+            Everyone except admins sees only the projects they&apos;re added to. Each person has a separate role in each
+            project, so someone can manage one project and be a member of another. A workspace manager can only manage
+            projects where they&apos;re also a project manager. You can see project roles on each project&apos;s Overview.
+          </p>
         </Panel>
       </div>
 
@@ -259,6 +280,21 @@ export default function TeamPage() {
       <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
     </>
   );
+}
+
+/** What a workspace role change does to someone's projects and tasks. Null if it does nothing. */
+function roleChangeEffect(from: Role, to: Role, self: boolean): string | null {
+  const [they, their] = self ? ["You", "your"] : ["They", "their"];
+  if (to === "admin") {
+    return `${they} will have full access to every project. ${they} will lose ${their} project roles, but keep ${their} tasks.`;
+  }
+  if (from === "admin") {
+    return `${they} will lose access to every project until someone adds ${self ? "you" : "them"}. All ${their} tasks will become unassigned.`;
+  }
+  if (to === "viewer") {
+    return `${they} will become a viewer in all ${their} projects. All ${their} tasks will become unassigned.`;
+  }
+  return null;
 }
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {

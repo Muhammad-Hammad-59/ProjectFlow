@@ -349,7 +349,7 @@ def test_bad_working_days_rejected(db):
         db.execute("INSERT INTO workspaces (name, slug, working_days) VALUES ('X', 'x-bad', '{1,8}')")
 
 
-# ---------- project managers ----------
+# ---------- project members ----------
 
 def make_member(conn, ws, role, name="Omar"):
     user = make_user(conn, name)
@@ -357,14 +357,26 @@ def make_member(conn, ws, role, name="Omar"):
     return user
 
 
-def assign(conn, ws, project, user):
-    conn.execute("INSERT INTO project_managers (workspace_id, project_id, user_id) VALUES (%s, %s, %s)",
-                 (ws, project, user))
+def assign(conn, ws, project, user, role="manager"):
+    conn.execute("INSERT INTO project_members (workspace_id, project_id, user_id, role) VALUES (%s, %s, %s, %s)",
+                 (ws, project, user, role))
 
 
-def managers(conn, project):
-    rows = conn.execute("SELECT user_id FROM project_managers WHERE project_id = %s", (project,)).fetchall()
-    return {user for (user,) in rows}
+def project_roles(conn, project):
+    rows = conn.execute("SELECT user_id, role FROM project_members WHERE project_id = %s", (project,))
+    return dict(rows.fetchall())
+
+
+WORKSPACE_ROLES = ("admin", "manager", "member", "viewer")
+PROJECT_ROLES = ("manager", "member", "viewer")
+ALLOWED = {
+    "admin": (),
+    "manager": PROJECT_ROLES,
+    "member": PROJECT_ROLES,
+    "viewer": ("viewer",),
+}
+EVERY_PAIR = pytest.mark.parametrize(
+    ("workspace_role", "project_role"), [(w, p) for w in WORKSPACE_ROLES for p in PROJECT_ROLES])
 
 
 def test_projects_and_managers_can_have_several_of_each_other(world):
@@ -373,47 +385,102 @@ def test_projects_and_managers_can_have_several_of_each_other(world):
     a, b = make_member(db, ws, "manager"), make_member(db, ws, "manager", "Ali")
     for project, user in ((web, a), (web, b), (app, a)):
         assign(db, ws, project, user)
-    assert managers(db, web) == {a, b}
-    assert managers(db, app) == {a}
+    assert project_roles(db, web) == {a: "manager", b: "manager"}
+    assert project_roles(db, app) == {a: "manager"}
 
 
-def test_same_manager_cannot_be_assigned_twice(world):
+@pytest.mark.parametrize("workspace_role", ["manager", "member"])
+def test_one_person_can_have_a_different_role_in_each_project(world, workspace_role):
+    db, _, ws, web = world
+    user = make_member(db, ws, workspace_role)
+    projects = [web, make_project(db, ws, "APP"), make_project(db, ws, "OPS")]
+    for project, role in zip(projects, PROJECT_ROLES, strict=True):
+        assign(db, ws, project, user, role)
+    assert [project_roles(db, project) for project in projects] == [{user: role} for role in PROJECT_ROLES]
+
+
+@pytest.mark.parametrize("second", PROJECT_ROLES)
+def test_one_person_cannot_have_two_roles_in_a_project(world, second):
     db, _, ws, p = world
     user = make_member(db, ws, "manager")
     assign(db, ws, p, user)
     with pytest.raises(psycopg.errors.UniqueViolation) as e:
-        assign(db, ws, p, user)
-    assert e.value.diag.constraint_name == "project_managers_pkey"
+        assign(db, ws, p, user, second)
+    assert e.value.diag.constraint_name == "project_members_pkey"
 
 
-@pytest.mark.parametrize("role", ["admin", "member", "viewer"])
-def test_only_managers_can_be_assigned(world, role):
+@EVERY_PAIR
+def test_workspace_role_limits_the_project_role(world, workspace_role, project_role):
     db, _, ws, p = world
-    user = make_member(db, ws, role)
-    with pytest.raises(psycopg.errors.CheckViolation) as e:
-        assign(db, ws, p, user)
-    assert e.value.diag.constraint_name == "project_managers_role"
+    user = make_member(db, ws, workspace_role)
+    if project_role in ALLOWED[workspace_role]:
+        assign(db, ws, p, user, project_role)
+        assert project_roles(db, p) == {user: project_role}
+    else:
+        with pytest.raises(psycopg.errors.CheckViolation) as e:
+            assign(db, ws, p, user, project_role)
+        assert e.value.diag.constraint_name == "project_members_role"
 
 
+@EVERY_PAIR
+@pytest.mark.parametrize("change", ["person", "role"])
+def test_changing_a_row_checks_it_again(world, change, workspace_role, project_role):
+    """Either the row gets a new person, or the same person gets a new project role."""
+    db, _, ws, p = world
+    if change == "person":
+        assign(db, ws, p, make_member(db, ws, "manager"), project_role)
+        user = make_member(db, ws, workspace_role, "Ali")
+        sql, value = "UPDATE project_members SET user_id = %s WHERE project_id = %s", user
+    else:
+        # A leftover row: their workspace role changed after they were assigned.
+        user = make_member(db, ws, "manager")
+        assign(db, ws, p, user, "viewer")
+        db.execute("UPDATE memberships SET role = %s WHERE workspace_id = %s AND user_id = %s",
+                   (workspace_role, ws, user))
+        sql, value = "UPDATE project_members SET role = %s WHERE project_id = %s", project_role
+    if project_role in ALLOWED[workspace_role]:
+        db.execute(sql, (value, p))
+        assert project_roles(db, p) == {user: project_role}
+    else:
+        with pytest.raises(psycopg.errors.CheckViolation) as e:
+            db.execute(sql, (value, p))
+        assert e.value.diag.constraint_name == "project_members_role"
+
+
+@pytest.mark.parametrize("role", PROJECT_ROLES)
 @pytest.mark.parametrize("elsewhere", [False, True], ids=["no workspace", "manager in another workspace"])
-def test_people_outside_the_workspace_cannot_be_assigned(world, elsewhere):
+def test_people_outside_the_workspace_cannot_be_assigned(world, elsewhere, role):
     """The trigger runs before the foreign keys are checked, so its error is the one raised."""
     db, admin, ws, p = world
     user = make_user(db, "Omar")
     if elsewhere:
         add_member(db, make_workspace(db, admin), user, "manager")
     with pytest.raises(psycopg.errors.CheckViolation) as e:
-        assign(db, ws, p, user)
-    assert e.value.diag.constraint_name == "project_managers_role"
+        assign(db, ws, p, user, role)
+    assert e.value.diag.constraint_name == "project_members_role"
 
 
-def test_assignment_cannot_be_changed_to_a_non_manager(world):
+@pytest.mark.parametrize("workspace_role", ["manager", "member"])
+@pytest.mark.parametrize("role", ["admin", "owner", ""])
+def test_unknown_project_roles_are_rejected(world, workspace_role, role):
     db, _, ws, p = world
-    assign(db, ws, p, make_member(db, ws, "manager"))
+    user = make_member(db, ws, workspace_role)
     with pytest.raises(psycopg.errors.CheckViolation) as e:
-        db.execute("UPDATE project_managers SET user_id = %s WHERE project_id = %s",
-                   (make_member(db, ws, "member", "Ali"), p))
-    assert e.value.diag.constraint_name == "project_managers_role"
+        assign(db, ws, p, user, role)
+    assert e.value.diag.constraint_name == "project_members_role_valid"
+
+
+@pytest.mark.parametrize("columns", ["without role", "null role"])
+def test_project_role_is_required(world, columns):
+    db, _, ws, p = world
+    user = make_member(db, ws, "manager")
+    with pytest.raises(psycopg.errors.NotNullViolation) as e:
+        if columns == "null role":
+            assign(db, ws, p, user, None)
+        else:
+            db.execute("INSERT INTO project_members (workspace_id, project_id, user_id) VALUES (%s, %s, %s)",
+                       (ws, p, user))
+    assert e.value.diag.column_name == "role"
 
 
 def test_project_from_another_workspace_is_rejected(world):
@@ -422,17 +489,17 @@ def test_project_from_another_workspace_is_rejected(world):
     user = make_member(db, ws, "manager")
     with pytest.raises(psycopg.errors.ForeignKeyViolation) as e:
         assign(db, ws, other_project, user)
-    assert e.value.diag.constraint_name == "project_managers_project_fkey"
+    assert e.value.diag.constraint_name == "project_members_project_fkey"
 
 
 def test_member_foreign_key_works_without_the_trigger(world):
     db, _, ws, p = world
     user = make_user(db, "Omar")
     # Undone when the `db` fixture rolls back.
-    db.execute("ALTER TABLE project_managers DISABLE TRIGGER project_managers_require_role")
+    db.execute("ALTER TABLE project_members DISABLE TRIGGER project_members_require_role")
     with pytest.raises(psycopg.errors.ForeignKeyViolation) as e:
         assign(db, ws, p, user)
-    assert e.value.diag.constraint_name == "project_managers_member_fkey"
+    assert e.value.diag.constraint_name == "project_members_member_fkey"
 
 
 @pytest.mark.parametrize("deleted", ["project", "workspace"])
@@ -443,7 +510,7 @@ def test_deleting_project_or_workspace_deletes_assignments(world, deleted):
         db.execute("DELETE FROM projects WHERE id = %s", (p,))
     else:
         db.execute("DELETE FROM workspaces WHERE id = %s", (ws,))
-    assert managers(db, p) == set()
+    assert project_roles(db, p) == {}
 
 
 @pytest.mark.parametrize("deleted", ["membership", "user"])
@@ -456,14 +523,14 @@ def test_losing_a_manager_keeps_the_project_and_its_other_managers(world, delete
         db.execute(REMOVE, (ws, leaving))
     else:
         db.execute("DELETE FROM users WHERE id = %s", (leaving,))
-    assert managers(db, p) == {staying}
+    assert project_roles(db, p) == {staying: "manager"}
     assert one(db, "SELECT count(*) FROM projects WHERE id = %s", p)[0] == 1
 
 
-# ---------- project managers: changes at the same moment ----------
+# ---------- project members: changes at the same moment ----------
 
-# The lock the projects service will use. FOR UPDATE could deadlock with a role
-# change (see test_assigning_and_demoting_do_not_deadlock).
+# The lock the projects service uses. FOR UPDATE could deadlock with a role
+# change (see test_assigning_and_a_role_change_do_not_deadlock).
 LOCK_PROJECT = "SELECT 1 FROM projects WHERE id = %s FOR NO KEY UPDATE"
 
 
@@ -472,19 +539,19 @@ def lock_and_assign(conn, ws, project, user):
     assign(conn, ws, project, user)
 
 
-def demote(conn, ws, user):
-    """The order the team service will use: lock the membership, clear its assignments, change the role."""
+def lose_manager_role(conn, ws, user, new_role):
+    """The order the team service uses: lock the membership, clear its assignments, change the role.
+    None removes the membership without clearing them, so the foreign key must delete them.
+    """
+    if new_role is None:
+        conn.execute(REMOVE, (ws, user))
+        return
     conn.execute("SELECT 1 FROM memberships WHERE workspace_id = %s AND user_id = %s FOR NO KEY UPDATE", (ws, user))
-    conn.execute("DELETE FROM project_managers WHERE workspace_id = %s AND user_id = %s", (ws, user))
-    conn.execute(DEMOTE, (ws, user))
+    conn.execute("DELETE FROM project_members WHERE workspace_id = %s AND user_id = %s", (ws, user))
+    conn.execute("UPDATE memberships SET role = %s WHERE workspace_id = %s AND user_id = %s", (new_role, ws, user))
 
 
-def remove(conn, ws, user):
-    """Only deletes the membership, so the foreign key must delete its assignments."""
-    conn.execute(REMOVE, (ws, user))
-
-
-LOSE_ROLE = pytest.mark.parametrize("lose_role", [demote, remove])
+NEW_ROLE = pytest.mark.parametrize("new_role", ["admin", "member", "viewer", None])
 
 
 @pytest.fixture
@@ -509,34 +576,37 @@ def role_of(conn, ws, user):
     return row and row[0]
 
 
-@LOSE_ROLE
-def test_assigning_waits_for_a_role_loss_then_fails(two_connections, lose_role):
+@NEW_ROLE
+def test_assigning_waits_for_a_role_change_then_uses_the_new_role(two_connections, new_role):
+    """Workspace members can manage projects, so that one is allowed."""
     setup, first, second, ws, p, user = two_connections
-    lose_role(first, ws, user)
+    lose_manager_role(first, ws, user, new_role)
     result = finish_once_blocked(setup, first, second, lambda conn: lock_and_assign(conn, ws, p, user))
-    assert result == "project_managers_role"
-    assert managers(setup, p) == set()
-    assert role_of(setup, ws, user) == ("member" if lose_role is demote else None)
+    if new_role == "member":
+        assert (result, project_roles(setup, p)) == ("ok", {user: "manager"})
+    else:
+        assert (result, project_roles(setup, p)) == ("project_members_role", {})
+    assert role_of(setup, ws, user) == new_role
 
 
-@LOSE_ROLE
-def test_role_loss_waits_for_an_assignment_then_clears_it(two_connections, lose_role):
+@NEW_ROLE
+def test_role_change_waits_for_an_assignment_then_clears_it(two_connections, new_role):
     setup, first, second, ws, p, user = two_connections
     lock_and_assign(first, ws, p, user)
-    result = finish_once_blocked(setup, first, second, lambda conn: lose_role(conn, ws, user))
+    result = finish_once_blocked(setup, first, second, lambda conn: lose_manager_role(conn, ws, user, new_role))
     assert result == "ok"
-    assert managers(setup, p) == set()
-    assert role_of(setup, ws, user) == ("member" if lose_role is demote else None)
+    assert project_roles(setup, p) == {}
+    assert role_of(setup, ws, user) == new_role
 
 
-def test_assigning_and_demoting_do_not_deadlock(two_connections):
-    """Demoting holds the membership. Assigning holds the project and waits for the membership.
-    Demoting then logs the cleared project. That row's foreign key needs a KEY SHARE lock on
-    the project, which FOR NO KEY UPDATE allows and FOR UPDATE would block.
+def test_assigning_and_a_role_change_do_not_deadlock(two_connections):
+    """The role change holds the membership. Assigning holds the project and waits for the
+    membership. The role change then logs the cleared project. That row's foreign key needs a
+    KEY SHARE lock on the project, which FOR NO KEY UPDATE allows and FOR UPDATE would block.
     """
     setup, first, second, ws, p, user = two_connections
     assign(setup, ws, p, user)
-    demote(first, ws, user)
+    lose_manager_role(first, ws, user, "viewer")
 
     def log_cleared_project(conn):
         conn.execute("""INSERT INTO activity_log (workspace_id, project_id, entity_type, entity_id, action, changes)
@@ -544,9 +614,9 @@ def test_assigning_and_demoting_do_not_deadlock(two_connections):
 
     result = finish_once_blocked(setup, first, second, lambda conn: lock_and_assign(conn, ws, p, user),
                                  before_commit=log_cleared_project)
-    assert result == "project_managers_role"
-    assert managers(setup, p) == set()
-    assert role_of(setup, ws, user) == "member"
+    assert result == "project_members_role"
+    assert project_roles(setup, p) == {}
+    assert role_of(setup, ws, user) == "viewer"
 
 
 # ---------- audit ----------

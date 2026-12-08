@@ -1,0 +1,312 @@
+"use client";
+
+// Task form fields shared by the New task form and the task panel, including the owner picker.
+
+import { useEffect, useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Field } from "@/components/ui/form";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { errorMessage } from "@/lib/api";
+import { useWorkspace } from "@/lib/auth";
+import { useProject } from "@/lib/project-context";
+import {
+  PRIORITIES,
+  PRIORITY_LABEL,
+  STATUSES,
+  STATUS_LABEL,
+  type EstimateUnit,
+  type Priority,
+  type Task,
+  type TaskCreate,
+  type TaskStatus,
+  type TaskUpdate,
+} from "@/lib/tasks";
+import { personDetail, teamApi, type Member } from "@/lib/team";
+
+// ---- values ----
+
+/** What the form holds. Text fields stay text until saving. "" means no owner. */
+export interface TaskValues {
+  title: string;
+  description: string;
+  owner_id: string;
+  status: TaskStatus;
+  priority: Priority;
+  estimate: string;
+  estimate_unit: EstimateUnit;
+}
+
+export function emptyTaskValues(status: TaskStatus = "todo"): TaskValues {
+  return { title: "", description: "", owner_id: "", status, priority: "medium", estimate: "", estimate_unit: "days" };
+}
+
+/** Null if the estimate isn't a number the server accepts. */
+export function parseEstimate(text: string): number | null {
+  if (text.trim() === "") return 0;
+  const n = Number(text);
+  return Number.isFinite(n) && n >= 0 && n <= 9999 && Math.round(n * 100) === n * 100 ? n : null;
+}
+
+/** The form's values for a saved task. */
+export function taskValues(task: Task): TaskValues {
+  return {
+    title: task.title,
+    description: task.description ?? "",
+    owner_id: task.owner?.user_id ?? "",
+    status: task.status,
+    priority: task.priority,
+    estimate: task.estimate === 0 ? "" : String(task.estimate),
+    estimate_unit: task.estimate_unit,
+  };
+}
+
+/**
+ * Only the fields that differ from `base`. Empty if nothing changed. A parent's estimate can't
+ * change while it has subtasks, so leave it out with `hasSubtasks`. Check `parseEstimate()` first.
+ */
+export function changedTaskFields(base: Task, values: TaskValues, hasSubtasks: boolean): Omit<TaskUpdate, "version"> {
+  const changes: Omit<TaskUpdate, "version"> = {};
+  // The server trims text, so extra spaces at either end aren't a change.
+  if (values.title.trim() !== base.title) changes.title = values.title;
+  if (values.description.trim() !== (base.description ?? "")) changes.description = values.description;
+  if (values.owner_id !== (base.owner?.user_id ?? "")) changes.owner_id = values.owner_id || null;
+  if (values.status !== base.status) changes.status = values.status;
+  if (values.priority !== base.priority) changes.priority = values.priority;
+  if (!hasSubtasks) {
+    const estimate = parseEstimate(values.estimate);
+    if (estimate !== null && estimate !== base.estimate) changes.estimate = estimate;
+    if (values.estimate_unit !== base.estimate_unit) changes.estimate_unit = values.estimate_unit;
+  }
+  return changes;
+}
+
+/** The body for a new task. Check the title and `parseEstimate()` first. */
+export function toTaskCreate(values: TaskValues): TaskCreate {
+  return {
+    title: values.title,
+    description: values.description || undefined,
+    owner_id: values.owner_id || undefined,
+    status: values.status,
+    priority: values.priority,
+    estimate: parseEstimate(values.estimate) ?? 0,
+    estimate_unit: values.estimate_unit,
+  };
+}
+
+// ---- owner choices ----
+
+export interface OwnerChoice {
+  user_id: string;
+  label: string;
+}
+
+interface OwnerChoices {
+  choices: OwnerChoice[] | null;
+  error: string | null;
+  retry: () => void;
+}
+
+/**
+ * People who can own tasks here: admins, and the project's managers and members. The member
+ * list is only needed for admins and to tell apart people with the same name.
+ */
+function useOwnerChoices(): OwnerChoices {
+  const ws = useWorkspace();
+  const { project } = useProject();
+  const [members, setMembers] = useState<Member[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let outdated = false;
+    teamApi.members(ws.id).then(
+      (list) => {
+        if (outdated) return;
+        setMembers(list);
+        setError(null);
+      },
+      (err) => {
+        if (!outdated) setError(errorMessage(err));
+      },
+    );
+    return () => {
+      outdated = true;
+    };
+  }, [ws.id, attempt]);
+
+  if (!members) return { choices: null, error, retry: () => setAttempt((n) => n + 1) };
+  const byId = new Map(members.map((m) => [m.user_id, m]));
+  const isAdmin = project.my_role === "admin";
+  const people = [
+    ...members.filter((m) => m.role === "admin"),
+    ...project.people.filter((p) => p.role !== "viewer" && byId.get(p.user_id)?.role !== "viewer"),
+  ];
+  const choices = people
+    .map((p) => {
+      const extra = personDetail(byId, p.user_id, isAdmin);
+      return { user_id: p.user_id, label: extra ? `${p.full_name} (${extra})` : p.full_name };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
+  return { choices, error: null, retry: () => setAttempt((n) => n + 1) };
+}
+
+// ---- fields ----
+
+/**
+ * Every field of a task. `idPrefix` keeps the ids unique if two forms are on the page.
+ * `current` is the owner saved now: shown even if they can't be chosen any more.
+ * `subtaskEstimate` replaces the estimate fields for a parent, whose estimate is its subtasks' total.
+ */
+export function TaskFields({
+  idPrefix,
+  values,
+  onChange,
+  disabled,
+  current,
+  subtaskEstimate,
+}: {
+  idPrefix: string;
+  values: TaskValues;
+  onChange: (values: TaskValues) => void;
+  disabled: boolean;
+  current?: { user_id: string; full_name: string } | null;
+  subtaskEstimate?: string;
+}) {
+  const { choices, error, retry } = useOwnerChoices();
+  const set = <K extends keyof TaskValues>(key: K, value: TaskValues[K]) => onChange({ ...values, [key]: value });
+  const id = (name: string) => `${idPrefix}-${name}`;
+  const listed = choices?.some((c) => c.user_id === current?.user_id);
+
+  return (
+    <>
+      {/* No autoFocus: dialogs already focus the first field, and autoFocus stops focus returning. */}
+      <Field id={id("title")} label="Title">
+        <Input
+          id={id("title")}
+          required
+          maxLength={200}
+          autoComplete="off"
+          disabled={disabled}
+          value={values.title}
+          onChange={(e) => set("title", e.target.value)}
+        />
+      </Field>
+
+      <Field id={id("description")} label="Description (optional)">
+        <Textarea
+          id={id("description")}
+          rows={3}
+          maxLength={5000}
+          disabled={disabled}
+          value={values.description}
+          onChange={(e) => set("description", e.target.value)}
+        />
+      </Field>
+
+      <div className="grid gap-5 sm:grid-cols-2">
+        <Field id={id("status")} label="Status">
+          <Select
+            id={id("status")}
+            className="w-full min-w-0"
+            disabled={disabled}
+            value={values.status}
+            onChange={(e) => set("status", e.target.value as TaskStatus)}
+          >
+            {STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {STATUS_LABEL[s]}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field id={id("priority")} label="Priority">
+          <Select
+            id={id("priority")}
+            className="w-full min-w-0"
+            disabled={disabled}
+            value={values.priority}
+            onChange={(e) => set("priority", e.target.value as Priority)}
+          >
+            {PRIORITIES.map((p) => (
+              <option key={p} value={p}>
+                {PRIORITY_LABEL[p]}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      </div>
+
+      <Field
+        id={id("owner")}
+        label="Owner"
+        hint={choices === null && !error ? "Loading people…" : "Admins, and this project's managers and members."}
+      >
+        <Select
+          id={id("owner")}
+          // Long names and emails mustn't widen the dialog on a phone.
+          className="w-full min-w-0"
+          aria-describedby={`${id("owner")}-hint`}
+          // Until the people load, the only choice is the owner saved now.
+          disabled={disabled || choices === null}
+          value={values.owner_id}
+          onChange={(e) => set("owner_id", e.target.value)}
+        >
+          <option value="">Unassigned</option>
+          {current && !listed && <option value={current.user_id}>{current.full_name}</option>}
+          {choices?.map((c) => (
+            <option key={c.user_id} value={c.user_id}>
+              {c.label}
+            </option>
+          ))}
+        </Select>
+        {error && (
+          <span className="flex flex-wrap items-center gap-2 text-xs text-critical">
+            Couldn&apos;t load people. {error}
+            <Button type="button" variant="outline" size="sm" onClick={retry}>
+              Try again
+            </Button>
+          </span>
+        )}
+      </Field>
+
+      {subtaskEstimate !== undefined ? (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[13px] font-medium">Estimate</span>
+          <span>{subtaskEstimate}</span>
+          <span className="text-xs text-muted-foreground">The total of its subtasks. Set estimates on the subtasks.</span>
+        </div>
+      ) : (
+      <Field id={id("estimate")} label="Estimate (optional)" hint="Up to 2 decimal places.">
+        <div className="flex gap-2">
+          <Input
+            id={id("estimate")}
+            type="number"
+            inputMode="decimal"
+            min={0}
+            max={9999}
+            step={0.01}
+            aria-describedby={`${id("estimate")}-hint`}
+            disabled={disabled}
+            value={values.estimate}
+            onChange={(e) => set("estimate", e.target.value)}
+            className="min-w-0 flex-1"
+          />
+          <Select
+            aria-label="Estimate unit"
+            disabled={disabled}
+            value={values.estimate_unit}
+            onChange={(e) => set("estimate_unit", e.target.value as EstimateUnit)}
+            className="w-28"
+          >
+            <option value="days">Days</option>
+            <option value="hours">Hours</option>
+          </Select>
+        </div>
+      </Field>
+      )}
+    </>
+  );
+}

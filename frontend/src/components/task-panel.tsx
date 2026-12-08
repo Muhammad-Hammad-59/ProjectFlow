@@ -1,0 +1,549 @@
+"use client";
+
+// Task panel: view, edit and delete one task, and manage its subtasks. It slides in from the right,
+// and fills the screen on phones. Viewers, and everyone on archived projects, see plain text.
+
+import { CornerUpLeft, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import type { ConfirmRequest } from "@/components/confirm-dialog";
+import {
+  changedTaskFields,
+  parseEstimate,
+  taskValues,
+  TaskFields,
+  type TaskValues,
+} from "@/components/task-fields";
+import { PriorityBadge, StatusBadge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { FormAlert } from "@/components/ui/form";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { ApiError, errorMessage } from "@/lib/api";
+import { useWorkspace } from "@/lib/auth";
+import { useProject } from "@/lib/project-context";
+import {
+  STATUSES,
+  STATUS_LABEL,
+  canEditTasks,
+  estimateLabel,
+  openSubtasks,
+  tasksApi,
+  type Task,
+  type TaskStatus,
+  type TaskUpdate,
+} from "@/lib/tasks";
+
+const SAVE_FIRST = "Save or discard your changes first.";
+
+export interface TaskPanelProps {
+  /** The open task, as loaded now. Null when the panel is closed. */
+  task: Task | null;
+  /** Every task in the project, for its subtasks and parent. */
+  tasks: Task[];
+  onClose: () => void;
+  /** Open another task in the panel: a subtask or the parent. */
+  onOpen: (id: string) => void;
+  /** Something changed. Show `task` if there is one, then reload, and announce `message`. */
+  onSaved: (task: Task | null, message: string) => void;
+  /** A change was refused. Reload whatever may be out of date. */
+  onRefused: (err: unknown) => void;
+  /** The open task was deleted. Close the panel, then reload. */
+  onDeleted: (message: string) => void;
+}
+
+export function TaskPanel({ task, ...props }: TaskPanelProps) {
+  // The open form says whether it can close: it may have unsaved changes or a save running.
+  const canCloseRef = useRef<() => boolean>(() => true);
+  return (
+    <Dialog
+      open={task !== null}
+      onOpenChange={(open) => {
+        if (!open && canCloseRef.current()) props.onClose();
+      }}
+    >
+      <DialogContent
+        className="top-0 right-0 left-auto flex h-dvh max-h-dvh w-full max-w-full translate-x-0 translate-y-0 flex-col gap-0 overflow-y-auto rounded-none p-0 sm:max-w-xl sm:rounded-l-2xl data-closed:slide-out-to-right data-closed:zoom-out-100 data-open:slide-in-from-right data-open:zoom-in-100"
+      >
+        {/* A new key for each task, so one task's form never shows another's values. */}
+        {task && <PanelBody key={task.id} task={task} canCloseRef={canCloseRef} {...props} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ---- the open task ----
+
+function PanelBody({
+  task: live,
+  tasks,
+  canCloseRef,
+  onClose,
+  onOpen,
+  onSaved,
+  onRefused,
+  onDeleted,
+}: Omit<TaskPanelProps, "task"> & { task: Task; canCloseRef: React.RefObject<() => boolean> }) {
+  const ws = useWorkspace();
+  const { project } = useProject();
+  const editable = canEditTasks(project);
+
+  // The version being edited. It follows newer versions only while nothing is unsaved: sending a
+  // newer version with these older values would overwrite someone else's changes.
+  const [base, setBase] = useState(live);
+  const [values, setValues] = useState<TaskValues>(() => taskValues(live));
+  const [error, setError] = useState<{ title: string; body: string } | null>(null);
+  const [conflict, setConflict] = useState(false); // the task changed, so offer the latest version
+  const [notice, setNotice] = useState<string | null>(null);
+  const [pending, setPending] = useState<string | null>(null); // what is saving
+  const [ask, setAsk] = useState<ConfirmRequest | null>(null);
+  const [newSubtask, setNewSubtask] = useState("");
+
+  const subtasks = tasks
+    .filter((t) => t.parent_id === live.id)
+    .sort((a, b) => a.number - b.number);
+  const parent = live.parent_id ? tasks.find((t) => t.id === live.parent_id) : undefined;
+  const changes = changedTaskFields(base, values, subtasks.length > 0);
+  const dirty = Object.keys(changes).length > 0 || parseEstimate(values.estimate) === null;
+
+  // With nothing unsaved, take the newer values and their version together. Adding or reopening a
+  // subtask changes the parent too, and keeping the old version would cause a false conflict.
+  if (!dirty && !conflict && live.version > base.version) {
+    setBase(live);
+    setValues(taskValues(live));
+  }
+
+  useEffect(() => {
+    canCloseRef.current = () => {
+      if (pending) return false;
+      if (!dirty) return true;
+      setAsk({
+        title: "Discard your changes?",
+        body: `Your changes to ${live.key} haven't been saved.`,
+        confirmLabel: "Discard",
+        destructive: true,
+        run: async () => onClose(),
+      });
+      return false;
+    };
+  });
+
+  // On a small screen the panel scrolls, and a new message can be out of view.
+  const messages = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error || ask) messages.current?.scrollIntoView({ block: "nearest" });
+  }, [error, ask]);
+
+  // ---- saving ----
+
+  /** Shows the error, reloads what may be out of date, and works out whether it was an edit conflict. */
+  async function failed(err: unknown, title: string, checkConflict = false) {
+    setError({ title, body: errorMessage(err) });
+    onRefused(err);
+    if (!checkConflict || !(err instanceof ApiError && err.status === 409)) return;
+    // Other rules also return 409. Only offer the latest version if the task really changed.
+    try {
+      const latest = await tasksApi.get(ws.id, project.id, base.id);
+      setConflict(latest.version !== base.version);
+    } catch {
+      // Deleted or no access: the reload closes the panel or the project.
+    }
+  }
+
+  async function save(update: Omit<TaskUpdate, "version">, closeSubtasks: boolean) {
+    setPending("saving");
+    setError(null);
+    setNotice(null);
+    setConflict(false);
+    try {
+      const saved = await tasksApi.update(ws.id, project.id, base.id, {
+        version: base.version,
+        ...update,
+        ...(closeSubtasks && { close_subtasks: true }),
+      });
+      setBase(saved);
+      setValues(taskValues(saved));
+      onSaved(saved, `${saved.key} was saved.`);
+    } catch (err) {
+      await failed(err, `Couldn't save ${base.key}`, true);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (pending || !dirty) return;
+    setNotice(null);
+    // The browser's own check accepts a title made only of spaces.
+    if (!values.title.trim()) {
+      setError({ title: "Enter a title.", body: "" });
+      return;
+    }
+    if (parseEstimate(values.estimate) === null) {
+      setError({ title: "Enter an estimate from 0 to 9999, with up to 2 decimal places.", body: "" });
+      return;
+    }
+    const open = changes.status === "done" ? openSubtasks(live, tasks) : [];
+    if (open.length > 0) {
+      setError(null);
+      const count = open.length === 1 ? "1 open subtask" : `${open.length} open subtasks`;
+      setAsk({
+        title: `Close ${count} too?`,
+        body: `${base.key} can only be Done when all its subtasks are. This saves your changes and marks its open subtasks as Done.`,
+        confirmLabel: "Close all and finish",
+        run: () => save(changes, true),
+      });
+      return;
+    }
+    save(changes, false);
+  }
+
+  async function loadLatest() {
+    setPending("loading");
+    try {
+      const latest = await tasksApi.get(ws.id, project.id, base.id);
+      setBase(latest);
+      setValues(taskValues(latest));
+      setError(null);
+      setConflict(false);
+      setNotice("This is the latest version. Make your changes again, then save.");
+    } catch (err) {
+      setError({ title: "Couldn't load the latest version", body: errorMessage(err) });
+      onRefused(err);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  function discard() {
+    setBase(live);
+    setValues(taskValues(live));
+    setError(null);
+    setConflict(false);
+    setNotice(null);
+  }
+
+  function askDelete() {
+    setError(null);
+    const others = subtasks.length === 1 ? "Its 1 subtask" : `Its ${subtasks.length} subtasks`;
+    setAsk({
+      title: `Delete ${base.key}?`,
+      body: subtasks.length > 0 ? `${others} will also be deleted.` : `“${base.title}” will be deleted.`,
+      confirmLabel: "Delete",
+      destructive: true,
+      run: async () => {
+        setPending("deleting");
+        try {
+          await tasksApi.remove(ws.id, project.id, base.id);
+          onDeleted(`${base.key} was deleted.`);
+        } catch (err) {
+          await failed(err, `Couldn't delete ${base.key}`);
+        } finally {
+          setPending(null);
+        }
+      },
+    });
+  }
+
+  // ---- subtasks ----
+
+  async function subtaskChange(id: string, run: () => Promise<Task | null>, done: string, title: string) {
+    setPending(id);
+    setError(null);
+    setNotice(null);
+    try {
+      onSaved(await run(), done);
+    } catch (err) {
+      await failed(err, title);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function addSubtask(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const title = newSubtask.trim();
+    if (!title || pending || dirty) return;
+    await subtaskChange(
+      "new",
+      async () => {
+        const created = await tasksApi.create(ws.id, project.id, { title, parent_id: base.id });
+        setNewSubtask("");
+        return created;
+      },
+      `Subtask “${title}” was added.`,
+      "Couldn't add the subtask",
+    );
+  }
+
+  function subtaskStatus(sub: Task, status: TaskStatus) {
+    subtaskChange(
+      sub.id,
+      () => tasksApi.update(ws.id, project.id, sub.id, { version: sub.version, status }),
+      `${sub.key} is now ${STATUS_LABEL[status]}.`,
+      `Couldn't change the status of ${sub.key}`,
+    );
+  }
+
+  function askDeleteSubtask(sub: Task) {
+    setError(null);
+    setAsk({
+      title: `Delete ${sub.key}?`,
+      body: `The subtask “${sub.title}” will be deleted.`,
+      confirmLabel: "Delete",
+      destructive: true,
+      run: () =>
+        subtaskChange(
+          sub.id,
+          async () => {
+            await tasksApi.remove(ws.id, project.id, sub.id);
+            return null;
+          },
+          `${sub.key} was deleted.`,
+          `Couldn't delete ${sub.key}`,
+        ),
+    });
+  }
+
+  // ---- layout ----
+
+  const busy = pending !== null || ask !== null;
+  const subtasksLocked = !editable || dirty || busy;
+
+  return (
+    <div className="flex min-h-full flex-col gap-6 p-6">
+      <div className="flex flex-col gap-2 pr-8">
+        {parent && (
+          <button
+            type="button"
+            disabled={dirty || busy}
+            onClick={() => onOpen(parent.id)}
+            title={dirty ? SAVE_FIRST : undefined}
+            className="inline-flex items-center gap-1.5 self-start text-xs text-link hover:underline disabled:text-muted-foreground disabled:no-underline"
+          >
+            <CornerUpLeft aria-hidden="true" className="size-3.5" />
+            Part of {parent.key} · {parent.title}
+          </button>
+        )}
+        <span className="font-mono text-xs text-muted-foreground">{live.key}</span>
+        <DialogTitle className="wrap-anywhere">{base.title}</DialogTitle>
+        <DialogDescription className={editable ? "sr-only" : undefined}>
+          {editable
+            ? "Edit the task, then save."
+            : project.archived_at
+              ? "This project is archived, so its tasks can't be changed."
+              : "You can view this task, but not change it."}
+        </DialogDescription>
+      </div>
+
+      {editable ? (
+        <form onSubmit={handleSubmit} className="grid min-w-0 gap-5">
+          <TaskFields
+            idPrefix="tp"
+            values={values}
+            onChange={(next) => {
+              setValues(next);
+              setNotice(null);
+            }}
+            disabled={busy}
+            current={base.owner}
+            subtaskEstimate={subtasks.length > 0 ? estimateLabel(live, tasks) : undefined}
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={!dirty || busy}>
+              {pending === "saving" ? "Saving…" : "Save changes"}
+            </Button>
+            {dirty && (
+              <Button type="button" variant="outline" disabled={busy} onClick={discard}>
+                Discard changes
+              </Button>
+            )}
+          </div>
+        </form>
+      ) : (
+        <ReadOnlyTask task={live} tasks={tasks} />
+      )}
+
+      <div ref={messages} className="grid scroll-my-4 gap-3 empty:hidden">
+        {error && <FormAlert title={error.title} body={error.body || undefined} />}
+        {conflict && (
+          <div className="grid gap-2">
+            <p className="text-muted-foreground">Loading the latest version will replace your unsaved changes.</p>
+            <Button type="button" variant="outline" disabled={busy} onClick={loadLatest} className="justify-self-start">
+              {pending === "loading" ? "Loading…" : "Load latest version"}
+            </Button>
+          </div>
+        )}
+        {notice && (
+          <p role="status" className="text-muted-foreground">
+            {notice}
+          </p>
+        )}
+        {ask && <InlineConfirm request={ask} onClose={() => setAsk(null)} />}
+      </div>
+
+      {!live.parent_id && (
+        <section aria-labelledby="tp-subtasks" className="flex flex-col gap-3 border-t border-border pt-5">
+          <h3 id="tp-subtasks" className="flex items-baseline justify-between gap-3 text-[13px] font-medium">
+            Subtasks
+            {subtasks.length > 0 && (
+              <span className="text-xs font-normal text-muted-foreground">
+                {live.subtasks_done} of {live.subtasks_total} done
+              </span>
+            )}
+          </h3>
+          {subtasks.length === 0 && <p className="text-muted-foreground">No subtasks.</p>}
+          <ul className="flex flex-col gap-2">
+            {subtasks.map((sub) => (
+              <li key={sub.id} className="flex min-w-0 flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={dirty || busy}
+                  onClick={() => onOpen(sub.id)}
+                  className="min-w-32 flex-1 text-left wrap-anywhere hover:underline disabled:no-underline"
+                >
+                  <span className="mr-2 font-mono text-xs text-muted-foreground">{sub.key}</span>
+                  {sub.title}
+                </button>
+                {editable ? (
+                  <>
+                    <Select
+                      aria-label={`Status of ${sub.key}`}
+                      value={sub.status}
+                      disabled={subtasksLocked}
+                      onChange={(e) => subtaskStatus(sub, e.target.value as TaskStatus)}
+                      className="w-36"
+                    >
+                      {STATUSES.map((s) => (
+                        <option key={s} value={s}>
+                          {STATUS_LABEL[s]}
+                        </option>
+                      ))}
+                    </Select>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Delete ${sub.key}`}
+                      title="Delete subtask"
+                      disabled={subtasksLocked}
+                      onClick={() => askDeleteSubtask(sub)}
+                      className="text-muted-foreground hover:text-critical"
+                    >
+                      <Trash2 />
+                    </Button>
+                  </>
+                ) : (
+                  <StatusBadge status={sub.status} />
+                )}
+              </li>
+            ))}
+          </ul>
+          {editable && (
+            <form onSubmit={addSubtask} className="flex gap-2">
+              <Input
+                aria-label="New subtask title"
+                placeholder="Add a subtask"
+                maxLength={200}
+                autoComplete="off"
+                disabled={subtasksLocked}
+                value={newSubtask}
+                onChange={(e) => setNewSubtask(e.target.value)}
+                className="min-w-0 flex-1"
+              />
+              <Button type="submit" variant="outline" disabled={subtasksLocked || !newSubtask.trim()}>
+                {pending === "new" ? "Adding…" : "Add"}
+              </Button>
+            </form>
+          )}
+          {editable && dirty && <p className="text-xs text-muted-foreground">{SAVE_FIRST}</p>}
+        </section>
+      )}
+
+      {editable && (
+        <div className="mt-auto border-t border-border pt-5">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={askDelete}
+            className="text-critical hover:text-critical"
+          >
+            <Trash2 data-icon="inline-start" />
+            Delete task
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---- pieces ----
+
+/** A question inside the panel, instead of a second dialog on top of it. */
+function InlineConfirm({ request, onClose }: { request: ConfirmRequest; onClose: () => void }) {
+  const confirmButton = useRef<HTMLButtonElement>(null);
+  // Move focus here, so keyboard and screen reader users know a question was asked.
+  useEffect(() => confirmButton.current?.focus(), []);
+  return (
+    <div role="alertdialog" aria-labelledby="tp-ask-title" aria-describedby="tp-ask-body" className="grid gap-3 rounded-lg bg-subtle p-4">
+      <p id="tp-ask-title" className="font-semibold">
+        {request.title}
+      </p>
+      <p id="tp-ask-body" className="text-muted-foreground">
+        {request.body}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          ref={confirmButton}
+          type="button"
+          variant={request.destructive ? "destructive" : "default"}
+          onClick={() => {
+            onClose();
+            request.run();
+          }}
+        >
+          {request.confirmLabel}
+        </Button>
+        <Button type="button" variant="outline" onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function ReadOnlyTask({ task, tasks }: { task: Task; tasks: Task[] }) {
+  return (
+    <dl className="grid gap-4 sm:grid-cols-2">
+      <Detail label="Status">
+        <StatusBadge status={task.status} />
+      </Detail>
+      <Detail label="Priority">
+        <PriorityBadge priority={task.priority} />
+      </Detail>
+      <Detail label="Owner">{task.owner?.full_name ?? <span className="text-muted-foreground">Unassigned</span>}</Detail>
+      <Detail label="Estimate">{estimateLabel(task, tasks)}</Detail>
+      <div className="sm:col-span-2">
+        <Detail label="Description">
+          {task.description ? (
+            <p className="wrap-anywhere whitespace-pre-wrap">{task.description}</p>
+          ) : (
+            <span className="text-muted-foreground">No description.</span>
+          )}
+        </Detail>
+      </div>
+    </dl>
+  );
+}
+
+function Detail({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <dt className="text-[13px] font-medium text-muted-foreground">{label}</dt>
+      <dd>{children}</dd>
+    </div>
+  );
+}

@@ -1,41 +1,25 @@
 """Who may edit, archive or restore a project.
 
     ManagedProject  the project, locked until the request ends. Admins may change any
-                    project, managers only the ones assigned to them. The caller's
+                    project, and project managers only the ones they manage. The caller's
                     membership is locked too, so their role can't change meanwhile.
 
-Never use it for task writes: members must be able to change tasks.
+`Editor` only refuses workspace viewers. Their role in the project decides the rest.
+Never use ManagedProject for task writes: project members must be able to change tasks.
 """
 import uuid
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends
 
-from app.db.models import Membership, Project
+from app.db.models import Project
 from app.db.session import Db
-from app.projects import service
-from app.workspaces import service as workspaces_service
-from app.workspaces.deps import AnyMember
-
-MANAGE_ROLES = frozenset({"admin", "manager"})
+from app.projects.access import MANAGE_PROJECT, lock_project
+from app.workspaces.deps import Editor
 
 
-def require_manage_role(membership: AnyMember) -> Membership:
-    """Refuses members and viewers. Checked before the project is loaded or locked, and again after."""
-    if membership.role not in MANAGE_ROLES:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admins and assigned managers can change projects")
-    return membership
-
-
-def get_managed_project(
-    project_id: uuid.UUID, membership: Annotated[Membership, Depends(require_manage_role)], db: Db,
-) -> Project:
-    project = service.get_project(db, membership.workspace_id, project_id, lock=True)
-    # Check again after locking, admins too: their role or assignment may have changed while we waited.
-    caller = require_manage_role(
-        workspaces_service.lock_caller(db, membership.workspace_id, membership.user_id))
-    service.require_can_manage(db, caller, project)
-    return project
+def get_managed_project(project_id: uuid.UUID, membership: Editor, db: Db) -> Project:
+    return lock_project(db, membership, project_id, allowed=MANAGE_PROJECT).project
 
 
 ManagedProject = Annotated[Project, Depends(get_managed_project)]

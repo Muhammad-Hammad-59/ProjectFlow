@@ -1,7 +1,9 @@
-// Board view: Kanban columns by status. Placeholder until tasks exist.
+"use client";
 
-import { EmptyState } from "@/components/empty-state";
+// Board view: Kanban columns by status, with drag and drop.
+
+import { TaskBoard } from "@/components/task-board";
 
 export default function BoardPage() {
-  return <EmptyState text="No tasks yet." />;
+  return <TaskBoard />;
 }

@@ -38,6 +38,7 @@ export interface InvitePreview {
   expires_at: string;
 }
 
+/** Workspace roles. Each project also has its own roles: see `ProjectRole` in lib/projects.ts. */
 export const ROLES: { role: Role; label: string; short: string; long: string }[] = [
   {
     role: "admin",
@@ -48,20 +49,20 @@ export const ROLES: { role: Role; label: string; short: string; long: string }[]
   {
     role: "manager",
     label: "Manager",
-    short: "Assigned projects, some invites",
-    long: "As a manager you can edit, archive and restore the projects assigned to you, and invite members and viewers.",
+    short: "Invite members and viewers",
+    long: "As a manager you can invite members and viewers. What you can do in a project depends on your role there.",
   },
   {
     role: "member",
     label: "Member",
-    short: "Plan and update tasks",
-    long: "As a member you can plan tasks and move work forward.",
+    short: "Work in assigned projects",
+    long: "As a member, what you can do in a project depends on your role there.",
   },
   {
     role: "viewer",
     label: "Viewer",
-    short: "Read only",
-    long: "As a viewer you can see projects, tasks and progress, but not change them.",
+    short: "View assigned projects",
+    long: "As a viewer you can see the projects you're added to, but not change them.",
   },
 ];
 
@@ -83,6 +84,26 @@ export const INVITE_ROLES: Record<Role, readonly Role[]> = {
 /** "an admin", "a manager": for use inside a sentence. */
 export function roleWithArticle(role: Role): string {
   return `${role === "admin" ? "an" : "a"} ${ROLE_LABEL[role].toLowerCase()}`;
+}
+
+/**
+ * A second line that tells apart people with the same name, or null if none is needed.
+ * Admins always see emails, and nobody else does. Others see the workspace role, plus the
+ * date they joined if that's the same too.
+ */
+export function personDetail(
+  members: ReadonlyMap<string, Member>,
+  userId: string,
+  showEmail: boolean,
+): string | null {
+  const member = members.get(userId);
+  if (!member) return null;
+  if (showEmail) return member.email;
+  const sameName = [...members.values()].filter((m) => m.full_name === member.full_name);
+  if (sameName.length < 2) return null;
+  const role = `Workspace ${ROLE_LABEL[member.role].toLowerCase()}`;
+  const sameRole = sameName.filter((m) => m.role === member.role);
+  return sameRole.length < 2 ? role : `${role}, joined ${shortDate(member.joined_at)}`;
 }
 
 export const teamApi = {

@@ -1,0 +1,89 @@
+"""Request and response models for tasks."""
+import uuid
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from app.projects.schemas import NO_NUL
+
+TaskTitle = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=NO_NUL),
+]
+TaskDescription = Annotated[str, StringConstraints(strip_whitespace=True, max_length=5000, pattern=NO_NUL)]
+TaskStatus = Literal["todo", "in_progress", "in_review", "done"]
+Priority = Literal["low", "medium", "high", "urgent"]
+Estimate = Annotated[Decimal, Field(ge=0, le=9999, decimal_places=2)]
+EstimateUnit = Literal["hours", "days"]
+Version = Annotated[int, Field(ge=1)]
+
+
+class TaskCreate(BaseModel):
+    """The new card goes at the end of its status column. An estimate of 0 means there isn't one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: TaskTitle
+    description: TaskDescription | None = None
+    parent_id: uuid.UUID | None = None
+    owner_id: uuid.UUID | None = None
+    status: TaskStatus = "todo"
+    priority: Priority = "medium"
+    estimate: Estimate = Decimal(0)
+    estimate_unit: EstimateUnit = "days"
+
+
+class TaskUpdate(BaseModel):
+    """Send `version` as it was loaded, plus the fields to change.
+
+    Null means no change, except that a null `owner_id` unassigns the task. An empty
+    description clears it. A new status puts the card at the end of that column.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: Version
+    title: TaskTitle | None = None
+    description: TaskDescription | None = None
+    owner_id: uuid.UUID | None = None
+    status: TaskStatus | None = None
+    priority: Priority | None = None
+    estimate: Estimate | None = None
+    estimate_unit: EstimateUnit | None = None
+    close_subtasks: bool = False  # only used when a parent moves to Done
+
+
+class TaskMove(BaseModel):
+    """`after_id` is the card this one goes after. Null means the top of the column, and
+    leaving it out means the end."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: Version
+    status: TaskStatus
+    after_id: uuid.UUID | None = None
+    close_subtasks: bool = False  # only used when a parent moves to Done
+
+
+class TaskOwnerOut(BaseModel):
+    user_id: uuid.UUID
+    full_name: str
+
+
+class TaskOut(BaseModel):
+    id: uuid.UUID
+    number: int
+    key: str  # such as WEB-24
+    parent_id: uuid.UUID | None
+    title: str
+    description: str | None
+    owner: TaskOwnerOut | None
+    status: TaskStatus
+    priority: Priority
+    estimate: float  # a JSON number; Decimal would be sent as text
+    estimate_unit: EstimateUnit
+    position: str  # sort as plain text, with < and >
+    # Progress is always worked out from the subtasks, never saved.
+    subtasks_total: int
+    subtasks_done: int
+    version: int

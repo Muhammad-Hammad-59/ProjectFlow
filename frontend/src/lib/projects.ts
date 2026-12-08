@@ -1,11 +1,18 @@
-// Projects API client: types for projects and their managers, projectsApi calls, and the project key rules.
+// Projects API client: types for projects and their people, projectsApi calls, and the project key rules.
 
 import { api } from "@/lib/api";
 import { stripAccents } from "@/lib/utils";
 
-export interface ProjectManager {
+/** A role in one project. It's separate from the person's workspace role. */
+export type ProjectRole = "manager" | "member" | "viewer";
+
+/** In the order the app shows them. */
+export const PROJECT_ROLES: readonly ProjectRole[] = ["manager", "member", "viewer"];
+
+export interface ProjectPerson {
   user_id: string;
   full_name: string;
+  role: ProjectRole;
 }
 
 export interface Project {
@@ -19,7 +26,10 @@ export interface Project {
   projected_end_date: string | null;
   archived_at: string | null;
   version: number;
-  managers: ProjectManager[];
+  /** Without admins, who have full access to every project. */
+  people: ProjectPerson[];
+  /** Your role in this project. Use this, not your workspace role, to decide what to show. */
+  my_role: "admin" | ProjectRole;
   /** Whether you can edit, archive or restore it. Only decides what to show; the server checks every change. */
   can_manage: boolean;
 }
@@ -66,10 +76,11 @@ export const projectsApi = {
   update: (ws: string, id: string, body: ProjectUpdate) => api.patch<Project>(projectPath(ws, id), body),
   archive: (ws: string, id: string) => api.post<Project>(`${projectPath(ws, id)}/archive`),
   restore: (ws: string, id: string) => api.post<Project>(`${projectPath(ws, id)}/restore`),
-  assignManager: (ws: string, id: string, userId: string) =>
-    api.put<Project>(`${projectPath(ws, id)}/managers/${userId}`),
-  removeManager: (ws: string, id: string, userId: string) =>
-    api.delete(`${projectPath(ws, id)}/managers/${userId}`),
+  /** Adds someone to the project, or changes their role in it. */
+  setPerson: (ws: string, id: string, userId: string, role: ProjectRole) =>
+    api.put<Project>(`${projectPath(ws, id)}/people/${userId}`, { role }),
+  removePerson: (ws: string, id: string, userId: string) =>
+    api.delete(`${projectPath(ws, id)}/people/${userId}`),
 };
 
 // ---- Project key ----

@@ -7,7 +7,7 @@ import uuid
 from dataclasses import dataclass
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
 from app.db.models import (
     ActivityLog,
@@ -15,7 +15,8 @@ from app.db.models import (
     Invitation,
     Membership,
     Project,
-    ProjectManager,
+    ProjectMember,
+    Task,
     User,
     Workspace,
 )
@@ -23,28 +24,38 @@ from app.db.session import SessionLocal
 from app.projects import service as projects
 from app.projects.deps import get_managed_project
 from app.projects.schemas import ProjectCreate, ProjectUpdate
+from app.tasks import service as tasks
+from app.tasks.schemas import TaskCreate, TaskMove, TaskUpdate
 from app.team import service as team_service
 from app.team.schemas import InviteIn
 from app.workspaces import service as workspaces
 from app.workspaces.schemas import HolidayIn, WorkspaceUpdate
 from tests.api_fixtures import (
     Person,
-    add_manager,
+    add_person,
+    add_task,
     change_member,
+    hold_project,
     invite,
     join,
     lock_member,
     make_project,
     overlap,
+    person_url,
     project_body,
     project_url,
     race,
     role_sql,
     set_archived,
     set_role,
+    tasks_url,
 )
 
 EMAIL = "new@acme-test.com"
+# `lead` is a workspace member who manages both projects. `helper` is a workspace member and a
+# member of the active project. For every other caller in these tests, the name is also their
+# workspace role.
+WORKSPACE_ROLES = {"lead": "member", "helper": "member"}
 NEW_HOLIDAY = {"date": "2027-01-01", "name": "New Year"}
 
 
@@ -58,34 +69,43 @@ class World:
     archived: str
     invite: str
     holiday: str
+    task: str
 
 
 @pytest.fixture
 def world(client, person, team):
     ws_id, p = team
-    for name, role in (("boss", "admin"), ("spare", "manager")):
+    for name, role in (("boss", "admin"), ("spare", "manager"), ("lead", "member"), ("worker", "member"),
+                       ("helper", "member")):
         p[name] = person(f"{name.title()} Person")
         join(client, ws_id, p["admin"], p[name], role)
     active, archived = (make_project(client, ws_id, p["admin"], key=key)["id"] for key in ("ACT", "OLD"))
     for project_id in (active, archived):
-        add_manager(ws_id, project_id, p["manager"])
+        for name in ("manager", "lead"):
+            add_person(ws_id, project_id, p[name])
+    for name in ("worker", "helper"):
+        add_person(ws_id, active, p[name], "member")
+    add_task(ws_id, active, p["worker"])
+    task = add_task(ws_id, active, None)
     set_archived(archived)
     pending = invite(client, ws_id, p["admin"], EMAIL, "viewer").json()["id"]
     holiday = client.post(f"/api/workspaces/{ws_id}/holidays", json={"date": "2026-12-25", "name": "Christmas"},
                           headers=p["admin"].headers).json()["id"]
-    return World(ws_id, p, active, archived, pending, holiday)
+    return World(ws_id, p, active, archived, pending, holiday, task)
 
 
 # ---------- every write ----------
 
 PROJECT_WRITES = ["edit project", "archive project", "restore project"]
-ASSIGN_WRITES = ["assign", "unassign"]
+PEOPLE_WRITES = ["set person", "remove person"]
+TASK_WRITES = ["create task", "edit task", "move task", "delete task"]
 INVITE_WRITES = ["create invite", "renew invite", "revoke invite"]
 OTHER_WRITES = ["create project", "change role", "remove member", "edit settings", "add holiday", "delete holiday"]
 
 # Writes that lock a project or invite before the caller's membership.
-LOCKING_CASES = [*[("admin", w) for w in PROJECT_WRITES + ASSIGN_WRITES + INVITE_WRITES],
-                 *[("manager", w) for w in PROJECT_WRITES + INVITE_WRITES]]
+LOCKING_CASES = [*[(by, w) for by in ("admin", "manager", "lead") for w in PROJECT_WRITES + PEOPLE_WRITES],
+                 *[(by, w) for by in ("admin", "manager", "helper") for w in TASK_WRITES],
+                 *[(by, w) for by in ("admin", "manager") for w in INVITE_WRITES]]
 ALL_CASES = [*LOCKING_CASES, *[("admin", w) for w in OTHER_WRITES]]
 
 
@@ -99,8 +119,12 @@ def send(client, w: World, write, by: Person, invite_role="member"):
         "edit project": ("PATCH", project, {"version": 1, "name": "Changed"}),
         "archive project": ("POST", f"{project}/archive", None),
         "restore project": ("POST", f"{project_url(w.ws_id, w.archived)}/restore", None),
-        "assign": ("PUT", f"{project}/managers/{p['spare'].id}", None),
-        "unassign": ("DELETE", f"{project}/managers/{p['manager'].id}", None),
+        "set person": ("PUT", person_url(w.ws_id, w.project, p["spare"].id), {"role": "member"}),
+        "remove person": ("DELETE", person_url(w.ws_id, w.project, p["worker"].id), None),
+        "create task": ("POST", tasks_url(w.ws_id, w.project), {"title": "New"}),
+        "edit task": ("PATCH", tasks_url(w.ws_id, w.project, w.task), {"version": 1, "title": "Changed"}),
+        "move task": ("POST", f"{tasks_url(w.ws_id, w.project, w.task)}/move", {"version": 1, "status": "done"}),
+        "delete task": ("DELETE", tasks_url(w.ws_id, w.project, w.task), None),
         "create invite": ("POST", f"{base}/invitations", {"email": EMAIL, "role": invite_role}),
         "renew invite": ("POST", f"{base}/invitations/{w.invite}/renew", None),
         "revoke invite": ("DELETE", f"{base}/invitations/{w.invite}", None),
@@ -117,9 +141,10 @@ def run_in(db, w: World, write, by: Person):
     """Make the same change as `send()`, but don't commit it."""
     ws, actor, p = uuid.UUID(w.ws_id), db.get(User, uuid.UUID(by.id)), w.people
     project_id, invite_id = uuid.UUID(w.project), uuid.UUID(w.invite)
+    caller = db.get(Membership, (ws, actor.id))
 
     def managed(target):
-        return get_managed_project(uuid.UUID(target), db.get(Membership, (ws, actor.id)), db)
+        return get_managed_project(uuid.UUID(target), caller, db)
 
     match write:
         case "create project":
@@ -130,10 +155,18 @@ def run_in(db, w: World, write, by: Person):
             projects.archive_project(db, actor, managed(w.project))
         case "restore project":
             projects.restore_project(db, actor, managed(w.archived))
-        case "assign":
-            projects.assign_manager(db, actor, ws, project_id, uuid.UUID(p["spare"].id))
-        case "unassign":
-            projects.unassign_manager(db, actor, ws, project_id, uuid.UUID(p["manager"].id))
+        case "set person":
+            projects.set_person_role(db, actor, caller, project_id, uuid.UUID(p["spare"].id), "member")
+        case "remove person":
+            projects.remove_person(db, actor, caller, project_id, uuid.UUID(p["worker"].id))
+        case "create task":
+            tasks.create_task(db, actor, caller, project_id, TaskCreate(title="New"))
+        case "edit task":
+            tasks.update_task(db, actor, caller, project_id, uuid.UUID(w.task), TaskUpdate(version=1, title="Changed"))
+        case "move task":
+            tasks.move_task(db, actor, caller, project_id, uuid.UUID(w.task), TaskMove(version=1, status="done"))
+        case "delete task":
+            tasks.delete_task(db, actor, caller, project_id, uuid.UUID(w.task))
         case "create invite":
             team_service.create_invitation(db, actor, ws, InviteIn(email=EMAIL, role="member"))
         case "renew invite":
@@ -159,18 +192,17 @@ def lock_target(db, w: World, write):
     if write in INVITE_WRITES:
         db.execute(select(Invitation.id).where(Invitation.id == uuid.UUID(w.invite)).with_for_update())
     else:
-        project_id = w.archived if write == "restore project" else w.project
-        projects.get_project(db, uuid.UUID(w.ws_id), uuid.UUID(project_id), lock=True)
+        hold_project(db, w.archived if write == "restore project" else w.project)
 
 
 def saved_except(ws_id, p: Person):
-    """Everything saved in the workspace, except this person's own membership and assignments."""
+    """Everything saved in the workspace, except this person's own membership and project roles."""
     rows = []
     with SessionLocal() as db:
-        for model in (Workspace, Membership, Invitation, Holiday, Project, ProjectManager, ActivityLog):
+        for model in (Workspace, Membership, Invitation, Holiday, Project, ProjectMember, Task, ActivityLog):
             table = model.__table__
             query = select(table).where((table.c.id if model is Workspace else table.c.workspace_id) == uuid.UUID(ws_id))
-            if model in (Membership, ProjectManager):
+            if model in (Membership, ProjectMember):
                 query = query.where(table.c.user_id != uuid.UUID(p.id))
             rows += [(table.name, repr(tuple(row))) for row in db.execute(query)]
     return sorted(rows)
@@ -191,7 +223,7 @@ def check_refused(client, w: World, caller, write, race_with):
         assert r.status_code == code, (role, r.text)
         assert saved_except(w.ws_id, by) == before, role
         if role is not None:
-            set_role(w.ws_id, by, caller)  # back to their first role (each key in `people` used here is also the role)
+            set_role(w.ws_id, by, WORKSPACE_ROLES.get(caller, caller))  # back to their first role
 
 
 # ---------- the caller loses their role ----------
@@ -213,8 +245,9 @@ def test_role_changes_while_waiting_for_a_project_or_invite(client, world, calle
 @pytest.mark.parametrize(("caller", "write", "role"), [
     *[(caller, write, "viewer") for caller, write in ALL_CASES],
     # A removal takes the same lock, so one of each kind of write is enough.
-    *[("admin", write, None) for write in ("edit project", "assign", "create invite", "change role", "edit settings")],
+    *[("admin", write, None) for write in ("edit project", "set person", "create invite", "change role", "edit settings")],
     ("manager", "edit project", None),
+    ("lead", "remove person", None),
 ])
 def test_role_change_waits_for_a_request_that_started_first(client, world, caller, write, role):
     by, boss = world.people[caller], world.people["boss"]
@@ -226,6 +259,43 @@ def test_role_change_waits_for_a_request_that_started_first(client, world, calle
     with SessionLocal() as db:
         membership = db.get(Membership, (uuid.UUID(world.ws_id), uuid.UUID(by.id)))
         assert (membership and membership.role) == role
+
+
+@pytest.mark.parametrize(("new_role", "code"), [("member", 403), ("viewer", 403), (None, 404)])
+@pytest.mark.parametrize("write", PROJECT_WRITES + PEOPLE_WRITES)
+@pytest.mark.parametrize("caller", ["manager", "lead"])
+def test_project_role_changes_while_waiting(client, world, caller, write, new_role, code):
+    """Only their role in this project changes. None means they're removed from it."""
+    by = world.people[caller]
+    project_id = world.archived if write == "restore project" else world.project
+    theirs = ProjectMember.project_id == uuid.UUID(project_id), ProjectMember.user_id == uuid.UUID(by.id)
+
+    def change(db):
+        hold_project(db, project_id)
+        db.execute(delete(ProjectMember).where(*theirs) if new_role is None
+                   else update(ProjectMember).where(*theirs).values(role=new_role))
+
+    before = saved_except(world.ws_id, by)
+    r = overlap(change, lambda: send(client, world, write, by))
+    assert r.status_code == code, r.text
+    assert saved_except(world.ws_id, by) == before
+
+
+@pytest.mark.parametrize(("new_role", "code"), [("viewer", 403), (None, 404)])
+@pytest.mark.parametrize("write", TASK_WRITES)
+def test_project_member_changes_while_waiting_to_change_tasks(client, world, write, new_role, code):
+    by = world.people["helper"]
+    theirs = ProjectMember.user_id == uuid.UUID(by.id)
+
+    def change(db):
+        hold_project(db, world.project)
+        db.execute(delete(ProjectMember).where(theirs) if new_role is None
+                   else update(ProjectMember).where(theirs).values(role=new_role))
+
+    before = saved_except(world.ws_id, by)
+    r = overlap(change, lambda: send(client, world, write, by))
+    assert r.status_code == code, r.text
+    assert saved_except(world.ws_id, by) == before
 
 
 # ---------- an admin becomes a manager ----------
@@ -254,26 +324,24 @@ def test_admin_becomes_a_manager_while_waiting_for_an_invite(client, world, writ
 
 
 @pytest.mark.parametrize("assigned", [False, True], ids=["unassigned", "assigned"])
-@pytest.mark.parametrize("write", PROJECT_WRITES + ASSIGN_WRITES)
+@pytest.mark.parametrize("write", PROJECT_WRITES + PEOPLE_WRITES + TASK_WRITES)
 def test_admin_becomes_a_manager_while_waiting_for_a_project(client, world, write, assigned):
-    """They can only edit, archive or restore it if they're assigned, and can't assign anyone."""
+    """As a workspace manager, they can only change the project if they also manage it."""
     admin = world.people["admin"]
 
     def become_manager():
         set_role(world.ws_id, admin, "manager")
         if assigned:
             for project_id in (world.project, world.archived):
-                add_manager(world.ws_id, project_id, admin)
+                add_person(world.ws_id, project_id, admin)
 
     before = saved_except(world.ws_id, admin)
     r = overlap(lambda db: lock_target(db, world, write), lambda: send(client, world, write, admin), become_manager)
-    if write in PROJECT_WRITES and assigned:
-        assert r.status_code == 200, r.text
+    if assigned:
+        assert r.status_code == {"remove person": 204, "create task": 201, "delete task": 204}.get(write, 200), r.text
         assert saved_except(world.ws_id, admin) != before
     else:
-        assert r.status_code == 403, r.text
-        if write in PROJECT_WRITES:
-            assert r.json()["detail"] == "You can only manage projects assigned to you"
+        assert r.status_code == 404 and r.json()["detail"] == "Project not found"
         assert saved_except(world.ws_id, admin) == before
 
 

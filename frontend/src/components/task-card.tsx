@@ -1,10 +1,10 @@
-// Task card for the board view, with its coloured glow variants.
+// Task card for the Board, and the coloured glow variants other cards share.
 
-import { Calendar } from "lucide-react";
+import { CornerDownRight } from "lucide-react";
 
-import { AvatarStack } from "@/components/ui/avatar-stack";
-import { PriorityBadge, StatusBadge, type Priority, type TaskStatus } from "@/components/ui/badge";
-import { Tag } from "@/components/ui/tag";
+import { Avatar } from "@/components/ui/avatar-stack";
+import { PriorityBadge } from "@/components/ui/badge";
+import type { Task } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
 
 export type CardGlow = "violet" | "blue" | "peach" | "pink" | "green" | "none";
@@ -18,72 +18,74 @@ export const GLOW_CLASS: Record<CardGlow, string> = {
   none: "",
 };
 
-export interface TaskCardProps {
-  title: string;
-  dateLabel?: string;
-  description?: string;
-  priority?: Priority;
-  status?: TaskStatus;
-  people?: string[];
-  tags?: string[];
-  glow?: CardGlow;
-  critical?: boolean;
-  className?: string;
-}
-
 /**
- * Card for a task (board column, My Tasks, dashboard). Reads like the
- * reference: date row, title, optional summary, avatars and tags.
+ * One task: key, priority, title, its parent if it's a subtask, owner, progress and estimate.
+ * Selecting the title calls `onOpen`. `handle` is the drag handle, for people who can move it.
  */
 export function TaskCard({
-  title,
-  dateLabel,
-  description,
-  priority,
-  status,
-  people = [],
-  tags = [],
-  glow = "none",
-  critical = false,
+  task,
+  parentTitle,
+  estimate,
+  handle,
+  onOpen,
   className,
-}: TaskCardProps) {
+}: {
+  task: Task;
+  parentTitle?: string;
+  /** Already formatted, such as "3 days"; left out when there isn't one. */
+  estimate?: string;
+  handle?: React.ReactNode;
+  onOpen?: () => void;
+  className?: string;
+}) {
   return (
-    <article
-      className={cn(
-        "flex flex-col gap-3 rounded-2xl bg-card p-4 shadow-card",
-        GLOW_CLASS[glow],
-        critical && "ring-1 ring-critical/40",
-        className,
+    <article className={cn("flex flex-col gap-2.5 rounded-2xl bg-card p-3.5 shadow-card", className)}>
+      <div className="flex items-center gap-2">
+        {handle}
+        <span className="font-mono text-xs text-muted-foreground">{task.key}</span>
+        <PriorityBadge priority={task.priority} className="ml-auto" />
+      </div>
+      <h3 className="text-sm leading-snug font-semibold">
+        {onOpen ? (
+          <button
+            type="button"
+            onClick={onOpen}
+            className="rounded-sm text-left wrap-anywhere hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            {task.title}
+          </button>
+        ) : (
+          <span className="wrap-anywhere">{task.title}</span>
+        )}
+      </h3>
+      {parentTitle && (
+        <p className="flex items-start gap-1 text-xs text-muted-foreground">
+          <CornerDownRight aria-hidden="true" className="mt-px size-3.5 shrink-0" />
+          <span className="wrap-anywhere">
+            <span className="sr-only">Subtask of </span>
+            {parentTitle}
+          </span>
+        </p>
       )}
-    >
-      <div className="flex items-center justify-between gap-2">
-        {dateLabel ? (
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Calendar aria-hidden="true" className="size-3.5" />
-            {dateLabel}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
+        {task.owner ? (
+          <span className="flex min-w-0 items-center gap-1.5 text-foreground">
+            <span aria-hidden="true">
+              <Avatar name={task.owner.full_name} size="sm" className="ring-0" />
+            </span>
+            <span className="truncate">{task.owner.full_name}</span>
           </span>
         ) : (
-          <span />
+          <span>Unassigned</span>
         )}
-        <span className="flex gap-1.5">
-          {status && <StatusBadge status={status} />}
-          {priority && <PriorityBadge priority={priority} />}
-        </span>
-      </div>
-      <div className="flex flex-col gap-1">
-        <h3 className="text-base leading-snug font-semibold tracking-[-0.01em]">{title}</h3>
-        {description && <p className="line-clamp-1 text-xs text-muted-foreground">{description}</p>}
-      </div>
-      {(people.length > 0 || tags.length > 0) && (
-        <div className="flex items-center justify-between gap-2">
-          <AvatarStack names={people} />
-          <span className="flex flex-wrap justify-end gap-1.5">
-            {tags.map((t) => (
-              <Tag key={t}>{t}</Tag>
-            ))}
+        {task.subtasks_total > 0 && (
+          <span className="rounded-full bg-subtle px-2 tabular-nums">
+            {task.subtasks_done}/{task.subtasks_total}
+            <span className="sr-only"> subtasks done</span>
           </span>
-        </div>
-      )}
+        )}
+        {estimate && <span className="ml-auto tabular-nums">{estimate}</span>}
+      </div>
     </article>
   );
 }

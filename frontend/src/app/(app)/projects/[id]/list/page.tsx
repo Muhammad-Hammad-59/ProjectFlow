@@ -1,7 +1,9 @@
-// List view: sortable, filterable task table. Placeholder until tasks exist.
+"use client";
 
-import { EmptyState } from "@/components/empty-state";
+// List view: the project's tasks in a sortable, filterable table.
+
+import { TaskList } from "@/components/task-list";
 
 export default function ListPage() {
-  return <EmptyState text="No tasks yet." />;
+  return <TaskList />;
 }

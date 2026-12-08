@@ -1,6 +1,7 @@
 "use client";
 
-// Projects page: everyone sees the active and archived projects. Only admins can create one.
+// Projects page: admins see every project, and everyone else sees only the ones they're
+// assigned to. Only admins can create one.
 
 import { Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -46,7 +47,7 @@ export default function ProjectsPage() {
       <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)} className="gap-6">
         <PageHeader
           title="Projects"
-          description={`All projects in ${ws.name}.`}
+          description={isAdmin ? `All projects in ${ws.name}.` : "Projects you're assigned to."}
           actions={newProject}
           tabs={
             <TabsList aria-label="Projects">
@@ -61,7 +62,11 @@ export default function ProjectsPage() {
             workspaceId={ws.id}
             archived={false}
             empty={
-              <EmptyState text={isAdmin ? "No projects yet." : "No projects yet. An admin can create the first one."}>
+              <EmptyState
+                text={
+                  isAdmin ? "No projects yet." : "No projects yet. Ask an admin or project manager to add you to one."
+                }
+              >
                 {newProject}
               </EmptyState>
             }

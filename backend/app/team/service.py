@@ -18,7 +18,7 @@ from app.config import get_settings
 from app.db.activity import log_activity
 from app.db.errors import flush_or_conflict
 from app.db.models import Invitation, Membership, User, Workspace
-from app.projects import service as projects_service
+from app.projects import access
 from app.team.schemas import (
     InvitationCreated,
     InvitationOut,
@@ -67,23 +67,31 @@ def change_role(db: Session, actor: User, ws_id: uuid.UUID, user_id: uuid.UUID, 
     m = _lock_target(db, actor, ws_id, user_id)
     if m.role != role:
         old = m.role
-        if old == "manager":  # for good: becoming a manager again doesn't bring them back
-            projects_service.clear_assignments(db, actor, ws_id, user_id)
+        # Set only if the change affects their projects. It groups all the change's log rows.
+        request_id = uuid.uuid4() if {old, role} & {"admin", "viewer"} else None
+        # Before the role changes, while their project roles and tasks still match it.
+        if role == "admin":  # admins have full access, so they don't need project roles
+            access.remove_access(db, actor, ws_id, user_id, request_id=request_id, keep_tasks=True)
+        elif old == "admin":
+            access.remove_access(db, actor, ws_id, user_id, request_id=request_id)
+        elif request_id is not None:  # they're becoming a viewer, or stopping being one
+            access.limit_to_viewer(db, actor, ws_id, user_id, request_id=request_id)
         m.role = role
         flush_or_conflict(db, LAST_ADMIN)
-        log_activity(db, ws_id, actor, "membership", user_id, "updated", {"role": {"old": old, "new": role}})
+        log_activity(db, ws_id, actor, "membership", user_id, "updated", {"role": {"old": old, "new": role}},
+                     request_id=request_id)
     return _member_out(m, db.get(User, user_id))
 
 
 def remove_member(db: Session, actor: User, ws_id: uuid.UUID, user_id: uuid.UUID) -> None:
     m = _lock_target(db, actor, ws_id, user_id)
-    role = m.role
-    # Before the delete, which would remove them without logging it.
-    projects_service.clear_assignments(db, actor, ws_id, user_id)
+    role, request_id = m.role, uuid.uuid4()
+    # Before the delete. The foreign keys would also remove their project roles and unassign
+    # their tasks, but without logging it or increasing the tasks' versions.
+    access.remove_access(db, actor, ws_id, user_id, request_id=request_id)
     db.delete(m)
     flush_or_conflict(db, LAST_ADMIN)
-    # Tasks they owned become unassigned (tasks_owner_fkey is ON DELETE SET NULL).
-    log_activity(db, ws_id, actor, "membership", user_id, "deleted", {"role": role})
+    log_activity(db, ws_id, actor, "membership", user_id, "deleted", {"role": role}, request_id=request_id)
 
 
 # ---------- invitations (admin and manager side) ----------

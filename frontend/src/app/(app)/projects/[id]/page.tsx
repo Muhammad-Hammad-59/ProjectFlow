@@ -1,9 +1,9 @@
 "use client";
 
-// Project Overview: description, dates and managers.
+// Project Overview: description, dates and people.
 
 import { ProjectDates } from "@/components/project-dates";
-import { ProjectManagers } from "@/components/project-managers";
+import { ProjectPeople } from "@/components/project-people";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useProject } from "@/lib/project-context";
 
@@ -24,8 +24,8 @@ export default function ProjectOverviewPage() {
           <ProjectDates project={project} className="gap-2" />
         </OverviewCard>
 
-        <OverviewCard title="Managers">
-          <ProjectManagers />
+        <OverviewCard title="People">
+          <ProjectPeople />
         </OverviewCard>
       </div>
     </div>

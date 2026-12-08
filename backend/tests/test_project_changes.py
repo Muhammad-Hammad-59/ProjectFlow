@@ -3,17 +3,16 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
-from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, update
 
-from app.db.models import Project, ProjectManager, User
-from app.db.session import SessionLocal
+from app.db.models import ProjectMember, User
 from app.projects import service
 from app.projects.schemas import ProjectUpdate
 from tests.api_fixtures import (
     Person,
-    add_manager,
+    add_person,
     get_project,
+    hold_project,
     list_projects,
     make_project,
     make_workspace,
@@ -22,14 +21,17 @@ from tests.api_fixtures import (
     project_url,
     role_sql,
     saved_project,
+    saved_roles,
     set_archived,
     set_project,
+    set_role,
 )
 
 STALE = "Someone else changed this project. Reload and try again."
 READ_ONLY = "Restore this project before changing it."
-NOT_ASSIGNED = "You can only manage projects assigned to you"
-WRONG_ROLE = "Only admins and assigned managers can change projects"
+NOT_FOUND = "Project not found"
+CANT_MANAGE = "Only admins and this project's managers can do this"
+VIEWER = "Viewers can't make changes"
 ARCHIVED = pytest.mark.parametrize("archived", [False, True], ids=["active", "archived"])
 ACTION = pytest.mark.parametrize("action", ["edit", "archive", "restore"])
 
@@ -39,7 +41,7 @@ def project(client, team):
     """An active project, assigned to the team's manager."""
     ws_id, p = team
     made = make_project(client, ws_id, p["admin"], description="First plan")
-    add_manager(ws_id, made["id"], p["manager"])
+    add_person(ws_id, made["id"], p["manager"])
     return get_project(client, ws_id, made["id"], p["admin"])
 
 
@@ -67,7 +69,7 @@ def test_edit_saves_and_logs_only_changed_fields(client, team, project, role):
     r = edit(client, ws_id, project["id"], p[role], version=1, name="  Website 2 ", description="First plan",
              start_date="2026-12-02", target_end_date="2026-12-31")
     assert r.status_code == 200
-    assert r.json() == project | {"name": "Website 2", "start_date": "2026-12-02", "version": 2}
+    assert r.json() == project | {"name": "Website 2", "start_date": "2026-12-02", "version": 2, "my_role": role}
     assert get_project(client, ws_id, project["id"], p[role]) == r.json()  # it was committed
 
     log = project_logs(project["id"])[-1]
@@ -139,7 +141,8 @@ BAD_VALUES = {
     "key": ["NEW", "WEB"],
     "is_template": [True],
     "archived_at": [None, "2026-01-01T00:00:00Z"],
-    "managers": [[]],
+    "people": [[]],
+    "my_role": ["admin"],
 }
 
 
@@ -180,13 +183,13 @@ def test_wrong_version_conflicts_even_without_changes(client, team, project, ver
 @pytest.mark.parametrize("role", ["admin", "manager"])
 def test_archive_then_restore_keeps_everything(client, team, project, role):
     ws_id, p = team
-    by = p[role]
+    by, project = p[role], project | {"my_role": role}
     start = datetime.now(UTC)
     archived = act(client, ws_id, project["id"], by, "archive")
     assert archived.status_code == 200
     at = datetime.fromisoformat(archived.json()["archived_at"])
     assert start <= at <= datetime.now(UTC)
-    # Same key, managers and data. can_manage stays true, so the UI can offer Restore.
+    # Same key, people and data. can_manage stays true, so the UI can offer Restore.
     assert archived.json() == project | {"archived_at": archived.json()["archived_at"], "version": 2}
     assert list_projects(client, ws_id, by) == []
     listed = list_projects(client, ws_id, by, archived=True)
@@ -265,42 +268,80 @@ def test_outsiders_get_404(client, person, team, project, action, archived):
 
 @ACTION
 @ARCHIVED
-@pytest.mark.parametrize("role", ["member", "viewer"])
-def test_members_and_viewers_get_403(client, team, project, action, archived, role):
+def test_workspace_viewers_get_403(client, team, project, action, archived):
+    """With or without a project role. They are refused before the project is loaded, so an
+    unknown id looks the same."""
     ws_id, p = team
     if archived:
         set_archived(project["id"])
-    before = saved_project(project["id"])
-    assert act(client, ws_id, project["id"], p[role], action).status_code == 403
-    # They are refused before the project is loaded, so an unknown id looks the same.
-    assert act(client, ws_id, uuid.uuid4(), p[role], action).status_code == 403
-    assert saved_project(project["id"]) == before
+
+    def check():
+        before = saved_project(project["id"])
+        for project_id in (project["id"], uuid.uuid4()):
+            r = act(client, ws_id, project_id, p["viewer"], action)
+            assert r.status_code == 403 and r.json()["detail"] == VIEWER
+        assert saved_project(project["id"]) == before
+
+    check()
+    add_person(ws_id, project["id"], p["viewer"], "viewer")
+    check()
 
 
 @ACTION
 @ARCHIVED
-def test_unassigned_manager_gets_403(client, team, project, action, archived):
-    """Even when they manage another project. Admins don't need to be assigned."""
+@pytest.mark.parametrize("role", ["manager", "member"])
+def test_people_without_a_project_role_get_404(client, team, project, action, archived, role):
+    """Even when they manage another project. Admins don't need a project role."""
     ws_id, p = team
     other = make_project(client, ws_id, p["admin"], key="OTHER")["id"]
+    if role == "member":
+        add_person(ws_id, project["id"], p["member"])
     if archived:
         set_archived(other)
     before = saved_project(other)
-    r = act(client, ws_id, other, p["manager"], action)
-    assert r.status_code == 403 and r.json()["detail"] == NOT_ASSIGNED
+    r = act(client, ws_id, other, p[role], action)
+    assert r.status_code == 404 and r.json()["detail"] == NOT_FOUND
     assert saved_project(other) == before
 
 
 @ACTION
-@pytest.mark.parametrize("role", ["member", "viewer"])
-def test_leftover_assignment_gives_no_access(client, team, project, action, role):
+@ARCHIVED
+@pytest.mark.parametrize("project_role", ["member", "viewer"])
+@pytest.mark.parametrize("role", ["manager", "member"])
+def test_project_members_and_viewers_get_403(client, team, action, archived, role, project_role):
+    """Their workspace role doesn't matter."""
     ws_id, p = team
-    with SessionLocal() as db:  # directly, so the app can't clear the assignment
-        db.execute(role_sql(ws_id, p["manager"], role))
-        db.commit()
-        assert db.get(ProjectManager, (uuid.UUID(project["id"]), uuid.UUID(p["manager"].id))) is not None
+    other = make_project(client, ws_id, p["admin"], key="OTHER")["id"]
+    add_person(ws_id, other, p[role], project_role)
+    if archived:
+        set_archived(other)
+    before = saved_project(other)
+    r = act(client, ws_id, other, p[role], action)
+    assert r.status_code == 403 and r.json()["detail"] == CANT_MANAGE
+    assert saved_project(other) == before
+
+
+@ACTION
+def test_workspace_member_can_manage_a_project(client, team, project, action):
+    """Changing someone between workspace manager and member doesn't change their project role."""
+    ws_id, p = team
+    if action == "restore":
+        set_archived(project["id"])
+    set_role(ws_id, p["manager"], "member")
     before = saved_project(project["id"])
-    assert act(client, ws_id, project["id"], p["manager"], action).status_code == 403
+    r = act(client, ws_id, project["id"], p["manager"], action)
+    assert r.status_code == 200 and r.json()["my_role"] == "manager"
+    assert saved_project(project["id"]) != before
+
+
+@ACTION
+def test_leftover_role_gives_a_workspace_viewer_no_write_access(client, team, project, action):
+    ws_id, p = team
+    set_role(ws_id, p["manager"], "viewer")  # directly, so the app can't change their project role
+    assert saved_roles(project["id"]) == {(project["id"], p["manager"].id): "manager"}
+    before = saved_project(project["id"])
+    r = act(client, ws_id, project["id"], p["manager"], action)
+    assert r.status_code == 403 and r.json()["detail"] == VIEWER
     assert saved_project(project["id"]) == before
 
 
@@ -321,9 +362,9 @@ def test_unknown_template_and_other_workspace_projects_are_not_found(client, tea
 
 # ---------- changes at the same moment ----------
 
-def change_in(db, ws_id, project_id, by: Person, action):
+def change_in(db, project_id, by: Person, action):
     """Lock the project and change it, like the API does, but don't commit."""
-    locked = service.get_project(db, uuid.UUID(ws_id), uuid.UUID(project_id), lock=True)
+    locked = hold_project(db, project_id)
     actor = db.get(User, uuid.UUID(by.id))
     match action:
         case "edit":
@@ -336,7 +377,7 @@ def change_in(db, ws_id, project_id, by: Person, action):
 
 def test_two_edits_from_the_same_version(client, team, project):
     ws_id, p = team
-    r = overlap(lambda db: change_in(db, ws_id, project["id"], p["admin"], "edit"),
+    r = overlap(lambda db: change_in(db, project["id"], p["admin"], "edit"),
                 lambda: edit(client, ws_id, project["id"], p["manager"], version=1, description="Second"))
     assert r.status_code == 409 and r.json()["detail"] == STALE
     after = get_project(client, ws_id, project["id"], p["admin"])
@@ -353,7 +394,7 @@ def test_two_edits_from_the_same_version(client, team, project):
 def test_changes_to_an_active_project_at_once(client, team, project, first, second, code, log_actions):
     """The second request waits, then works with what the first one saved."""
     ws_id, p = team
-    r = overlap(lambda db: change_in(db, ws_id, project["id"], p["admin"], first),
+    r = overlap(lambda db: change_in(db, project["id"], p["admin"], first),
                 lambda: act(client, ws_id, project["id"], p["manager"], second))
     assert r.status_code == code, r.text
     if code == 409:
@@ -367,64 +408,39 @@ def test_changes_to_an_active_project_at_once(client, team, project, first, seco
 def test_two_restores_at_once(client, team, project):
     ws_id, p = team
     set_archived(project["id"])
-    r = overlap(lambda db: change_in(db, ws_id, project["id"], p["admin"], "restore"),
+    r = overlap(lambda db: change_in(db, project["id"], p["admin"], "restore"),
                 lambda: act(client, ws_id, project["id"], p["manager"], "restore"))
     assert r.status_code == 200 and r.json()["archived_at"] is None
     assert actions(project["id"]) == ["created", "unarchived"]
 
 
 @ACTION
-@pytest.mark.parametrize(("change", "detail"), [
-    ("unassigned", NOT_ASSIGNED), ("member", WRONG_ROLE), ("viewer", WRONG_ROLE), ("admin", None),
+@pytest.mark.parametrize(("change", "code", "detail"), [
+    ("no project role", 404, NOT_FOUND), ("project member", 403, CANT_MANAGE), ("project viewer", 403, CANT_MANAGE),
+    ("member", 200, None), ("viewer", 403, VIEWER), ("admin", 200, None),
 ])
-def test_manager_changes_while_waiting_for_the_project(client, team, project, action, change, detail):
-    """The request uses their current access. Someone who became an admin can still make the change."""
+def test_manager_changes_while_waiting_for_the_project(client, team, project, action, change, code, detail):
+    """The request uses their current workspace and project roles."""
     ws_id, p = team
     if action == "restore":
         set_archived(project["id"])
     before = saved_project(project["id"])
 
     def change_access(db):
-        service.get_project(db, uuid.UUID(ws_id), uuid.UUID(project["id"]), lock=True)
-        if change == "unassigned":
-            db.execute(delete(ProjectManager).where(ProjectManager.user_id == uuid.UUID(p["manager"].id)))
+        hold_project(db, project["id"])
+        theirs = ProjectMember.user_id == uuid.UUID(p["manager"].id)
+        if change == "no project role":
+            db.execute(delete(ProjectMember).where(theirs))
+        elif change.startswith("project "):
+            db.execute(update(ProjectMember).where(theirs).values(role=change.removeprefix("project ")))
         else:
             db.execute(role_sql(ws_id, p["manager"], change))
 
     r = overlap(change_access, lambda: act(client, ws_id, project["id"], p["manager"], action))
-    if detail is None:
-        assert r.status_code == 200 and r.json()["can_manage"] is True
+    assert r.status_code == code, r.text
+    if code == 200:
+        assert r.json()["can_manage"] is True
         assert saved_project(project["id"]) != before
     else:
-        assert r.status_code == 403 and r.json()["detail"] == detail
+        assert r.json()["detail"] == detail
         assert saved_project(project["id"]) == before
-
-
-# ---------- locking ----------
-
-def test_locking_a_project_reads_its_current_values(client, team, project):
-    ws_id, p = team
-    ids = uuid.UUID(ws_id), uuid.UUID(project["id"])
-    with SessionLocal() as db:
-        # Keep `loaded` in a variable: SQLAlchemy forgets objects nothing refers to.
-        loaded = service.get_project(db, *ids)
-        assert edit(client, ws_id, project["id"], p["admin"], version=1, name="New").status_code == 200
-        assert loaded.version == 1  # still the old value
-        locked = service.get_project(db, *ids, lock=True)
-        assert locked is loaded and (locked.version, locked.name) == (2, "New")
-        with pytest.raises(HTTPException) as e:
-            service.update_project(db, db.get(User, uuid.UUID(p["admin"].id)), locked,
-                                   ProjectUpdate(version=1, name="Not saved"))
-    assert e.value.status_code == 409
-    assert get_project(client, ws_id, project["id"], p["admin"])["name"] == "New"
-
-
-def test_project_lock_does_not_block_new_log_rows(team, project):
-    """A log row's foreign key takes this lock on the project. FOR UPDATE would block it."""
-    ws_id, _ = team
-    ids = uuid.UUID(ws_id), uuid.UUID(project["id"])
-    with SessionLocal() as db, SessionLocal() as other:
-        service.get_project(db, *ids, lock=True)
-        key_share = select(Project.id).where(Project.id == ids[1]).with_for_update(
-            read=True, key_share=True, nowait=True)  # fails at once if it would have to wait
-        assert other.scalar(key_share) == ids[1]

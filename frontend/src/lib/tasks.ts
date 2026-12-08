@@ -1,0 +1,225 @@
+// Tasks API client: types that mirror the task schemas, tasksApi calls, and the helpers the
+// List, Board and task panel share (who can edit, the Done rule, estimates, sorting and filters).
+
+import { PRIORITY_LABEL, STATUS_LABEL, type Priority, type TaskStatus } from "@/components/ui/badge";
+import { api } from "@/lib/api";
+import type { Project } from "@/lib/projects";
+import { stripAccents } from "@/lib/utils";
+
+export { PRIORITY_LABEL, STATUS_LABEL, type Priority, type TaskStatus };
+
+export type EstimateUnit = "hours" | "days";
+
+/** In their logical order, for sorting and dropdowns. */
+export const STATUSES: readonly TaskStatus[] = ["todo", "in_progress", "in_review", "done"];
+export const PRIORITIES: readonly Priority[] = ["low", "medium", "high", "urgent"];
+
+export interface Task {
+  id: string;
+  number: number;
+  key: string; // such as WEB-24
+  parent_id: string | null;
+  title: string;
+  description: string | null;
+  owner: { user_id: string; full_name: string } | null;
+  status: TaskStatus;
+  priority: Priority;
+  estimate: number; // 0 means there isn't one
+  estimate_unit: EstimateUnit;
+  /** Card order in its column. Compare with < and >, never localeCompare, to match the server. */
+  position: string;
+  subtasks_total: number;
+  subtasks_done: number;
+  version: number;
+}
+
+export interface TaskCreate {
+  title: string;
+  description?: string;
+  parent_id?: string;
+  owner_id?: string;
+  status?: TaskStatus;
+  priority?: Priority;
+  estimate?: number;
+  estimate_unit?: EstimateUnit;
+}
+
+/**
+ * Send the `version` you loaded, plus only the fields to change. A null owner unassigns the
+ * task. `close_subtasks` is only used when a parent moves to Done.
+ */
+export interface TaskUpdate {
+  version: number;
+  title?: string;
+  description?: string;
+  owner_id?: string | null;
+  status?: TaskStatus;
+  priority?: Priority;
+  estimate?: number;
+  estimate_unit?: EstimateUnit;
+  close_subtasks?: boolean;
+}
+
+/** `after_id`: the card it goes after. Null means the top of the column; leave it out for the end. */
+export interface TaskMove {
+  version: number;
+  status: TaskStatus;
+  after_id?: string | null;
+  close_subtasks?: boolean;
+}
+
+function tasksPath(ws: string, projectId: string): string {
+  return `/workspaces/${ws}/projects/${encodeURIComponent(projectId)}/tasks`;
+}
+
+function taskPath(ws: string, projectId: string, id: string): string {
+  return `${tasksPath(ws, projectId)}/${encodeURIComponent(id)}`;
+}
+
+export const tasksApi = {
+  /** Every task and subtask that isn't deleted, in card order. */
+  list: (ws: string, projectId: string) => api.get<Task[]>(tasksPath(ws, projectId)),
+  get: (ws: string, projectId: string, id: string) => api.get<Task>(taskPath(ws, projectId, id)),
+  create: (ws: string, projectId: string, body: TaskCreate) => api.post<Task>(tasksPath(ws, projectId), body),
+  update: (ws: string, projectId: string, id: string, body: TaskUpdate) =>
+    api.patch<Task>(taskPath(ws, projectId, id), body),
+  move: (ws: string, projectId: string, id: string, body: TaskMove) =>
+    api.post<Task>(`${taskPath(ws, projectId, id)}/move`, body),
+  /** Also deletes its subtasks. */
+  remove: (ws: string, projectId: string, id: string) => api.delete(taskPath(ws, projectId, id)),
+};
+
+// ---- rules ----
+
+/**
+ * Whether to show task controls. Uses the role in this project, never the workspace role:
+ * a workspace member can be a viewer here. The server checks every change.
+ */
+export function canEditTasks(project: Project): boolean {
+  return project.my_role !== "viewer" && project.archived_at === null;
+}
+
+/** A parent can only be Done when these are too. List, Board and the panel ask before closing them. */
+export function openSubtasks(task: Task, tasks: readonly Task[]): Task[] {
+  return tasks.filter((t) => t.parent_id === task.id && t.status !== "done");
+}
+
+// ---- estimates ----
+
+function subtasksOf(task: Task, tasks: readonly Task[]): Task[] {
+  return tasks.filter((t) => t.parent_id === task.id);
+}
+
+/** In hours, for sorting. A parent with subtasks uses their total. */
+export function estimateHours(task: Task, tasks: readonly Task[], hoursPerDay: number): number {
+  const subs = subtasksOf(task, tasks);
+  if (subs.length > 0) return subs.reduce((sum, t) => sum + estimateHours(t, tasks, hoursPerDay), 0);
+  return task.estimate * (task.estimate_unit === "days" ? hoursPerDay : 1);
+}
+
+function amount(value: number, unit: EstimateUnit): string {
+  const n = Math.round(value * 100) / 100;
+  return `${n} ${n === 1 ? unit.slice(0, -1) : unit}`;
+}
+
+/** "3 days", "4 hours", or "—" for none. A parent shows its subtasks' totals: "3 days + 4 hours". */
+export function estimateLabel(task: Task, tasks: readonly Task[]): string {
+  const subs = subtasksOf(task, tasks);
+  if (subs.length === 0) return task.estimate > 0 ? amount(task.estimate, task.estimate_unit) : "—";
+  const total = (unit: EstimateUnit) =>
+    subs.filter((t) => t.estimate_unit === unit).reduce((sum, t) => sum + t.estimate, 0);
+  const parts = (["days", "hours"] as const).filter((u) => total(u) > 0).map((u) => amount(total(u), u));
+  return parts.length > 0 ? parts.join(" + ") : "—";
+}
+
+// ---- sorting and filters ----
+
+export type SortKey = "key" | "title" | "status" | "owner" | "priority" | "estimate";
+
+export interface TaskSort {
+  key: SortKey;
+  descending: boolean;
+}
+
+export interface TaskFilters {
+  text: string;
+  status: TaskStatus | "";
+  /** A user id, "none" for unassigned, or "" for anyone. */
+  owner: string;
+  priority: Priority | "";
+}
+
+export const NO_FILTERS: TaskFilters = { text: "", status: "", owner: "", priority: "" };
+
+export function hasFilters(filters: TaskFilters): boolean {
+  return Object.values(filters).some((v) => v.trim() !== "");
+}
+
+function normalise(text: string): string {
+  return stripAccents(text).toLowerCase().trim();
+}
+
+function matches(task: Task, filters: TaskFilters): boolean {
+  const text = normalise(filters.text);
+  if (text && !normalise(task.title).includes(text) && !task.key.toLowerCase().includes(text)) return false;
+  if (filters.status && task.status !== filters.status) return false;
+  if (filters.priority && task.priority !== filters.priority) return false;
+  if (filters.owner === "none") return task.owner === null;
+  return !filters.owner || task.owner?.user_id === filters.owner;
+}
+
+function comparator(sort: TaskSort, tasks: readonly Task[], hoursPerDay: number) {
+  const compare = (a: Task, b: Task): number => {
+    switch (sort.key) {
+      case "key":
+        return a.number - b.number;
+      case "title":
+        return a.title.localeCompare(b.title);
+      case "status":
+        return STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status);
+      case "priority":
+        return PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority);
+      case "estimate":
+        return estimateHours(a, tasks, hoursPerDay) - estimateHours(b, tasks, hoursPerDay);
+      case "owner":
+        return (a.owner?.full_name ?? "").localeCompare(b.owner?.full_name ?? "");
+    }
+  };
+  return (a: Task, b: Task): number => {
+    // Unassigned tasks stay last either way, so they don't push the owners out of view.
+    if (sort.key === "owner" && (a.owner === null) !== (b.owner === null)) return a.owner ? -1 : 1;
+    const result = compare(a, b) * (sort.descending ? -1 : 1);
+    return result || a.number - b.number;
+  };
+}
+
+export interface TaskRow {
+  task: Task;
+  isSubtask: boolean;
+  /** Shown only because one of its subtasks matches the filters. */
+  dimmed: boolean;
+}
+
+/** Top-level tasks, each followed by its subtasks. Sorting applies within each level. */
+export function buildRows(
+  tasks: readonly Task[],
+  sort: TaskSort,
+  filters: TaskFilters,
+  hoursPerDay: number,
+): TaskRow[] {
+  const byOrder = comparator(sort, tasks, hoursPerDay);
+  const ids = new Set(tasks.map((t) => t.id));
+  // A subtask whose parent isn't loaded (it changed meanwhile) is shown at the top level.
+  const top = tasks.filter((t) => t.parent_id === null || !ids.has(t.parent_id)).sort(byOrder);
+  const rows: TaskRow[] = [];
+  for (const task of top) {
+    const subs = subtasksOf(task, tasks)
+      .filter((t) => matches(t, filters))
+      .sort(byOrder);
+    const own = matches(task, filters);
+    if (!own && subs.length === 0) continue;
+    rows.push({ task, isSubtask: false, dimmed: !own });
+    rows.push(...subs.map((t) => ({ task: t, isSubtask: true, dimmed: false })));
+  }
+  return rows;
+}

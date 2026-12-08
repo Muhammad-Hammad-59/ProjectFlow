@@ -1,5 +1,5 @@
 """Fixtures and helpers shared by the API tests: users, a team with every role, invites,
-projects, role changes, and requests at the same moment.
+projects and their people, tasks, role changes, and requests at the same moment.
 
 conftest.py loads this as a pytest plugin, so tests use the fixtures without importing them.
 Import the helpers and `Person` with `from tests.api_fixtures import ...`.
@@ -19,7 +19,8 @@ from app.db.models import (
     Invitation,
     Membership,
     Project,
-    ProjectManager,
+    ProjectMember,
+    Task,
     User,
     Workspace,
 )
@@ -189,12 +190,18 @@ def set_archived(project_id):
     set_project(project_id, archived_at=datetime.now(UTC))
 
 
-def add_manager(ws_id, project_id, p: Person):
-    """Assign a manager without using the API, so nothing is logged."""
+def add_person(ws_id, project_id, p: Person, role="manager"):
+    """Give someone a project role without using the API, so nothing is logged."""
     with SessionLocal() as db:
-        db.add(ProjectManager(workspace_id=uuid.UUID(ws_id), project_id=uuid.UUID(project_id),
-                              user_id=uuid.UUID(p.id)))
+        db.add(ProjectMember(workspace_id=uuid.UUID(ws_id), project_id=uuid.UUID(project_id),
+                             user_id=uuid.UUID(p.id), role=role))
         db.commit()
+
+
+def hold_project(db, project_id):
+    """Take the same lock as a project or task write, without checking anyone's access."""
+    return db.scalar(select(Project).where(Project.id == uuid.UUID(project_id))
+                     .with_for_update(key_share=True).execution_options(populate_existing=True))
 
 
 def list_projects(client, ws_id, by: Person, **params):
@@ -221,6 +228,113 @@ def saved_project(project_id):
     with SessionLocal() as db:
         row = db.execute(select(*columns).where(columns.id == uuid.UUID(project_id))).one()
     return tuple(row), [log.id for log in project_logs(project_id)]
+
+
+# ---------- project people ----------
+
+def person_url(ws_id, project_id, user_id):
+    return f"{project_url(ws_id, project_id)}/people/{user_id}"
+
+
+def set_person(client, ws_id, project_id, by: Person, user_id, role):
+    return client.put(person_url(ws_id, project_id, user_id), json={"role": role}, headers=by.headers)
+
+
+def remove_person(client, ws_id, project_id, by: Person, user_id):
+    return client.delete(person_url(ws_id, project_id, user_id), headers=by.headers)
+
+
+def saved_roles(*project_ids):
+    """{(project id, user id): saved project role}, whatever the people's workspace roles are."""
+    with SessionLocal() as db:
+        rows = db.execute(select(ProjectMember.project_id, ProjectMember.user_id, ProjectMember.role)
+                          .where(ProjectMember.project_id.in_([uuid.UUID(i) for i in project_ids])))
+        return {(str(project_id), str(user_id)): role for project_id, user_id, role in rows}
+
+
+def role_changes(project_id):
+    """(who did it, whose role, old role, new role) for each project role log row, oldest first."""
+    rows = []
+    for log in project_logs(project_id):
+        if "person" in log.changes:
+            assert set(log.changes) == {"person", "role"}
+            assert (log.entity_type, log.action, str(log.entity_id)) == ("project", "updated", project_id)
+            assert log.request_id is not None
+            person, role = log.changes["person"], log.changes["role"]
+            assert [person[x] is None for x in ("old", "new")] == [role[x] is None for x in ("old", "new")]
+            [user_id] = {person["old"], person["new"]} - {None}
+            rows.append((str(log.actor_id), user_id, role["old"], role["new"]))
+    return rows
+
+
+# ---------- tasks ----------
+
+def tasks_url(ws_id, project_id, task_id=None):
+    base = f"{project_url(ws_id, project_id)}/tasks"
+    return f"{base}/{task_id}" if task_id else base
+
+
+def create_task(client, ws_id, project_id, by: Person, **body):
+    return client.post(tasks_url(ws_id, project_id), json={"title": "Task", **body}, headers=by.headers)
+
+
+def make_task(client, ws_id, project_id, by: Person, **body):
+    r = create_task(client, ws_id, project_id, by, **body)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def list_tasks(client, ws_id, project_id, by: Person):
+    r = client.get(tasks_url(ws_id, project_id), headers=by.headers)
+    assert r.status_code == 200
+    return r.json()
+
+
+def add_task(ws_id, project_id, owner: Person | None, *, task_id=None, parent_id=None, deleted=False):
+    """Add a task directly, so it can be deleted or have any owner or id. Nothing is logged. Returns its id."""
+    project = uuid.UUID(project_id)
+    with SessionLocal() as db:
+        # The same counter as the app, or the next task created through the API would reuse this number.
+        table = Project.__table__
+        number = db.scalar(update(table).where(table.c.id == project)
+                           .values(next_task_number=table.c.next_task_number + 1)
+                           .returning(table.c.next_task_number - 1))
+        task = Task(id=uuid.UUID(task_id) if task_id else uuid.uuid4(), workspace_id=uuid.UUID(ws_id),
+                    project_id=project, parent_id=uuid.UUID(parent_id) if parent_id else None,
+                    number=number, title=f"Task {number}",
+                    position=f"{50000000 + number}", owner_id=uuid.UUID(owner.id) if owner else None,
+                    deleted_at=datetime.now(UTC) if deleted else None)
+        db.add(task)
+        db.commit()
+        return str(task.id)
+
+
+def saved_task(task_id):
+    """(owner id or None, version)"""
+    with SessionLocal() as db:
+        owner, version = db.execute(select(Task.owner_id, Task.version)
+                                    .where(Task.id == uuid.UUID(task_id))).one()
+    return str(owner) if owner else None, version
+
+
+def task_row(task_id):
+    """The whole saved task."""
+    with SessionLocal() as db:
+        return db.get(Task, uuid.UUID(task_id))
+
+
+def set_task(task_id, **values):
+    """Change a task directly in the database, without changing its version."""
+    with SessionLocal() as db:
+        db.execute(update(Task.__table__).where(Task.__table__.c.id == uuid.UUID(task_id)).values(**values))
+        db.commit()
+
+
+def task_logs(project_id):
+    with SessionLocal() as db:
+        return list(db.scalars(select(ActivityLog).where(
+            ActivityLog.project_id == uuid.UUID(project_id), ActivityLog.entity_type == "task")
+            .order_by(ActivityLog.id)))
 
 
 # ---------- requests at once ----------

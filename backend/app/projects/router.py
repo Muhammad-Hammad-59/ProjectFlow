@@ -1,16 +1,16 @@
-"""Project routes. Everyone in the workspace can view projects (AnyMember), only admins can
-create them and assign their managers (Admin), and admins and assigned managers can edit,
-archive and restore them (ManagedProject)."""
+"""Project routes. People only see the projects they have a role in, and admins see them all.
+Only admins can create projects. Admins and the project's managers can edit, archive and
+restore it (ManagedProject) and manage its people."""
 import uuid
 
 from fastapi import APIRouter, status
 
 from app.auth.deps import CurrentUser
 from app.db.session import Db
-from app.projects import service
+from app.projects import access, service
 from app.projects.deps import ManagedProject
-from app.projects.schemas import ProjectCreate, ProjectOut, ProjectUpdate
-from app.workspaces.deps import Admin, AnyMember
+from app.projects.schemas import ProjectCreate, ProjectOut, ProjectPersonUpdate, ProjectUpdate
+from app.workspaces.deps import Admin, AnyMember, Editor
 
 router = APIRouter(prefix="/api/workspaces/{workspace_id}/projects", tags=["projects"])
 
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api/workspaces/{workspace_id}/projects", tags=["proj
 @router.get("")
 def list_projects(membership: AnyMember, db: Db, archived: bool = False) -> list[ProjectOut]:
     """Active projects, or only archived ones with `?archived=true`."""
-    projects = service.list_projects(db, membership.workspace_id, archived=archived)
+    projects = service.list_projects(db, membership, archived=archived)
     return service.to_out_list(db, membership, projects)
 
 
@@ -33,7 +33,7 @@ def create_project(data: ProjectCreate, admin: Admin, user: CurrentUser, db: Db)
 @router.get("/{project_id}")
 def get_project(project_id: uuid.UUID, membership: AnyMember, db: Db) -> ProjectOut:
     """One project, active or archived."""
-    return service.to_out(db, membership, service.get_project(db, membership.workspace_id, project_id))
+    return service.to_out(db, membership, access.get_project(db, membership, project_id))
 
 
 @router.patch("/{project_id}")
@@ -62,19 +62,21 @@ def restore_project(project: ManagedProject, membership: AnyMember, user: Curren
     return out
 
 
-@router.put("/{project_id}/managers/{user_id}")
-def assign_manager(
-    project_id: uuid.UUID, user_id: uuid.UUID, admin: Admin, user: CurrentUser, db: Db,
+@router.put("/{project_id}/people/{user_id}")
+def set_person_role(
+    project_id: uuid.UUID, user_id: uuid.UUID, data: ProjectPersonUpdate,
+    membership: Editor, user: CurrentUser, db: Db,
 ) -> ProjectOut:
-    project = service.assign_manager(db, user, admin.workspace_id, project_id, user_id)
-    out = service.to_out(db, admin, project)
+    """Add someone to the project, or change their role in it."""
+    project = service.set_person_role(db, user, membership, project_id, user_id, data.role)
+    out = service.to_out(db, membership, project)
     db.commit()
     return out
 
 
-@router.delete("/{project_id}/managers/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
-def unassign_manager(
-    project_id: uuid.UUID, user_id: uuid.UUID, admin: Admin, user: CurrentUser, db: Db,
+@router.delete("/{project_id}/people/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_person(
+    project_id: uuid.UUID, user_id: uuid.UUID, membership: Editor, user: CurrentUser, db: Db,
 ) -> None:
-    service.unassign_manager(db, user, admin.workspace_id, project_id, user_id)
+    service.remove_person(db, user, membership, project_id, user_id)
     db.commit()

@@ -5,7 +5,7 @@
 -- Areas:
 --   1. Identity and workspace   users, refresh_tokens, password_resets,
 --                               workspaces, memberships, invitations, holidays
---   2. Projects and tasks       projects, project_managers, sprints, tasks,
+--   2. Projects and tasks       projects, project_members, sprints, tasks,
 --                               dependencies, labels, task_labels
 --   3. Collaboration            comments, comment_mentions, time_entries,
 --                               attachments
@@ -210,43 +210,51 @@ CREATE TABLE projects (
 );
 CREATE INDEX projects_active_idx ON projects (workspace_id, name) WHERE archived_at IS NULL;
 
--- Who manages which project. The foreign keys keep the project and the person
--- in the same workspace. The activity log records who assigned whom, and when.
-CREATE TABLE project_managers (
+-- Each person's role in each project. It's separate from their workspace role.
+-- The foreign keys keep the project and the person in the same workspace. The
+-- activity log records who assigned whom, and when.
+CREATE TABLE project_members (
     workspace_id  uuid NOT NULL,
     project_id    uuid NOT NULL,
     user_id       uuid NOT NULL,
-    CONSTRAINT project_managers_pkey PRIMARY KEY (project_id, user_id),
-    CONSTRAINT project_managers_project_fkey FOREIGN KEY (workspace_id, project_id)
+    role          text NOT NULL,
+    CONSTRAINT project_members_pkey PRIMARY KEY (project_id, user_id),
+    CONSTRAINT project_members_project_fkey FOREIGN KEY (workspace_id, project_id)
         REFERENCES projects (workspace_id, id) ON DELETE CASCADE,
-    CONSTRAINT project_managers_member_fkey FOREIGN KEY (workspace_id, user_id)
-        REFERENCES memberships (workspace_id, user_id) ON DELETE CASCADE
+    CONSTRAINT project_members_member_fkey FOREIGN KEY (workspace_id, user_id)
+        REFERENCES memberships (workspace_id, user_id) ON DELETE CASCADE,
+    CONSTRAINT project_members_role_valid CHECK (role IN ('manager', 'member', 'viewer'))
 );
-CREATE INDEX project_managers_member_idx ON project_managers (workspace_id, user_id);
+CREATE INDEX project_members_member_idx ON project_members (workspace_id, user_id);
 
--- Only people whose workspace role is manager can be assigned.
-CREATE OR REPLACE FUNCTION require_manager_role() RETURNS trigger
+-- Workspace managers and members can have any project role, and workspace
+-- viewers can only be viewers. Admins can't have one: they have full access.
+CREATE OR REPLACE FUNCTION require_project_role() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-    member_role text;
+    workspace_role text;
 BEGIN
     -- FOR SHARE makes a role change or removal at the same moment wait for this
-    -- assignment, or makes this wait for it and then read the new role.
-    SELECT m.role INTO member_role
+    -- row, or makes this wait for it and then read the new role.
+    SELECT m.role INTO workspace_role
       FROM memberships m
      WHERE m.workspace_id = NEW.workspace_id AND m.user_id = NEW.user_id
        FOR SHARE;
-    -- IS DISTINCT FROM also refuses someone with no membership (NULL).
-    IF member_role IS DISTINCT FROM 'manager' THEN
-        RAISE EXCEPTION 'user % is not a manager in workspace %', NEW.user_id, NEW.workspace_id
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'project_managers_role';
+    -- NULL means no membership. Admins have full access without a project role.
+    IF workspace_role IS NULL
+       OR workspace_role = 'admin'
+       OR (workspace_role = 'viewer' AND NEW.role IS DISTINCT FROM 'viewer')
+    THEN
+        RAISE EXCEPTION 'user % cannot have the project role % in workspace %',
+            NEW.user_id, NEW.role, NEW.workspace_id
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'project_members_role';
     END IF;
     RETURN NEW;
 END;
 $$;
-CREATE TRIGGER project_managers_require_role
-    BEFORE INSERT OR UPDATE ON project_managers
-    FOR EACH ROW EXECUTE FUNCTION require_manager_role();
+CREATE TRIGGER project_members_require_role
+    BEFORE INSERT OR UPDATE ON project_members
+    FOR EACH ROW EXECUTE FUNCTION require_project_role();
 
 CREATE TABLE sprints (
     id          uuid        PRIMARY KEY DEFAULT gen_random_uuid(),

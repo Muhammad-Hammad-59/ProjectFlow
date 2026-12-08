@@ -3,15 +3,14 @@ import uuid
 from datetime import date
 
 import pytest
-from sqlalchemy import event, func, select, update
+from sqlalchemy import func, select
 
-from app.db.models import ActivityLog, Membership, Project, ProjectManager
-from app.db.session import SessionLocal, engine
+from app.db.models import ActivityLog, Project
+from app.db.session import SessionLocal
 from tests.api_fixtures import (
-    add_manager,
+    add_person,
     create_project,
     get_project,
-    join,
     list_projects,
     make_project,
     make_workspace,
@@ -44,7 +43,7 @@ def test_admin_creates_project_and_it_is_logged(client, team):
     assert body == {
         "id": str(project_id), "key": "WEB", "name": "Website Redesign", "description": "New look",
         "start_date": "2026-12-01", "target_end_date": "2026-12-31", "projected_end_date": None,
-        "archived_at": None, "version": 1, "managers": [], "can_manage": True,
+        "archived_at": None, "version": 1, "people": [], "my_role": "admin", "can_manage": True,
     }
     assert get_project(client, ws_id, project_id, p["admin"]) == body  # it was committed
 
@@ -178,12 +177,22 @@ def test_another_workspace_can_use_the_same_key(client, team):
 # ---------- list and open ----------
 
 @pytest.mark.parametrize("role", ["admin", "manager", "member", "viewer"])
-def test_every_role_can_list_and_open(client, team, role):
+def test_every_role_can_list_and_open_assigned_projects(client, team, role):
+    """Everyone except admins needs a project role. More cases are in test_project_access.py."""
     ws_id, p = team
     active = make_project(client, ws_id, p["admin"], key="ACT")
     old = make_project(client, ws_id, p["admin"], key="OLD")
-    set_archived(old["id"])
-    expected = {"can_manage": role == "admin"}
+    hidden = [make_project(client, ws_id, p["admin"], key=key)["id"] for key in ("HID", "GONE")]
+    for project_id in (old["id"], hidden[1]):
+        set_archived(project_id)
+    if role == "admin":
+        assert len(list_projects(client, ws_id, p[role])) == 2
+        assert len(list_projects(client, ws_id, p[role], archived=True)) == 2
+        return
+    for project_id in (active["id"], old["id"]):
+        add_person(ws_id, project_id, p[role], role)
+    me = {"user_id": p[role].id, "full_name": f"{role.title()} Person", "role": role}
+    expected = {"people": [me], "my_role": role, "can_manage": role == "manager"}
 
     assert list_projects(client, ws_id, p[role]) == [active | expected]
     assert list_projects(client, ws_id, p[role], archived=False) == [active | expected]
@@ -193,6 +202,9 @@ def test_every_role_can_list_and_open(client, team, role):
     assert opened["archived_at"] is not None
     assert opened == old | expected | {"archived_at": opened["archived_at"]}
     assert list_projects(client, ws_id, p[role], archived=True) == [opened]
+    for project_id in hidden:
+        r = client.get(project_url(ws_id, project_id), headers=p[role].headers)
+        assert r.status_code == 404 and r.json()["detail"] == "Project not found"
 
 
 def test_empty_lists(client, team):
@@ -209,7 +221,7 @@ def test_list_is_ordered_by_name_then_id(client, team, archived):
         project = make_project(client, ws_id, p["admin"], name=name, key=key)
         if archived:
             set_archived(project["id"])
-    listed = list_projects(client, ws_id, p["viewer"], archived=archived)
+    listed = list_projects(client, ws_id, p["admin"], archived=archived)
     assert [x["name"] for x in listed] == ["Apple", "Same", "Same", "Same", "Same", "Zebra"]
     same = [x["id"] for x in listed[1:5]]
     assert same == sorted(same)
@@ -219,78 +231,7 @@ def test_saved_projected_end_date_is_returned(client, team):
     ws_id, p = team
     project = make_project(client, ws_id, p["admin"])
     set_project(project["id"], projected_end_date=date(2027, 1, 8))
-    assert get_project(client, ws_id, project["id"], p["viewer"])["projected_end_date"] == "2027-01-08"
-
-
-# ---------- managers and can_manage ----------
-
-@ARCHIVED
-def test_managers_and_can_manage(client, person, team, archived):
-    """Each project shows only its own managers. Only they and admins can manage it."""
-    ws_id, p = team
-    amna, zara = person("Amna Ali"), person("Zara Zia")
-    for manager in (zara, amna):
-        join(client, ws_id, p["admin"], manager, "manager")
-    both, one, none = (make_project(client, ws_id, p["admin"], name=name, key=name)["id"]
-                       for name in ("ABOTH", "BONE", "CNONE"))
-    for project_id, manager in ((both, zara), (both, amna), (one, zara)):
-        add_manager(ws_id, project_id, manager)
-    if archived:
-        for project_id in (both, one, none):
-            set_archived(project_id)
-
-    def check(caller, expected):
-        listed = list_projects(client, ws_id, caller, archived=archived)
-        assert [x["id"] for x in listed] == [both, one, none]
-        assert [x["can_manage"] for x in listed] == expected
-        assert [get_project(client, ws_id, x["id"], caller) for x in listed] == listed
-        return [x["managers"] for x in listed]
-
-    amna_out = {"user_id": amna.id, "full_name": "Amna Ali"}
-    zara_out = {"user_id": zara.id, "full_name": "Zara Zia"}
-    assert check(p["admin"], [True, True, True]) == [[amna_out, zara_out], [zara_out], []]  # sorted by name
-    check(zara, [True, True, False])
-    check(amna, [True, False, False])
-    for role in ("manager", "member", "viewer"):  # this manager isn't assigned to any of them
-        check(p[role], [False, False, False])
-
-
-@pytest.mark.parametrize("role", ["member", "viewer"])
-def test_leftover_assignment_gives_no_access(client, team, role):
-    """An assignment can outlive the manager role. It must not count after that."""
-    ws_id, p = team
-    manager, manager_id = p["manager"], uuid.UUID(p["manager"].id)
-    project_id = make_project(client, ws_id, p["admin"])["id"]
-    add_manager(ws_id, project_id, manager)
-    assert get_project(client, ws_id, project_id, manager)["can_manage"] is True
-
-    with SessionLocal() as db:  # directly, so the app can't clear the assignment
-        db.execute(update(Membership).where(Membership.workspace_id == uuid.UUID(ws_id),
-                                            Membership.user_id == manager_id).values(role=role))
-        db.commit()
-        assert db.get(ProjectManager, (uuid.UUID(project_id), manager_id)) is not None
-    project = get_project(client, ws_id, project_id, manager)
-    assert project["managers"] == [] and project["can_manage"] is False
-    assert list_projects(client, ws_id, manager) == [project]
-
-
-def test_list_loads_all_managers_in_one_query(client, team):
-    ws_id, p = team
-    for i in range(3):
-        add_manager(ws_id, make_project(client, ws_id, p["admin"], key=f"KEY{i}")["id"], p["manager"])
-    queries = []
-
-    def record(conn, cursor, statement, *args):
-        if "project_managers" in statement:
-            queries.append(statement)
-
-    event.listen(engine, "before_cursor_execute", record)
-    try:
-        listed = list_projects(client, ws_id, p["admin"])
-    finally:
-        event.remove(engine, "before_cursor_execute", record)
-    assert [len(x["managers"]) for x in listed] == [1, 1, 1]
-    assert len(queries) == 1
+    assert get_project(client, ws_id, project["id"], p["admin"])["projected_end_date"] == "2027-01-08"
 
 
 # ---------- access on every route ----------
@@ -328,7 +269,7 @@ def test_outsiders_get_404_on_every_route(client, person, team):
 def test_only_admins_can_create(client, team, role):
     """Not even a manager who is assigned to a project."""
     ws_id, p = team
-    add_manager(ws_id, make_project(client, ws_id, p["admin"])["id"], p["manager"])
+    add_person(ws_id, make_project(client, ws_id, p["admin"])["id"], p["manager"])
     for method, path, body in write_calls(ws_id):
         r = client.request(method, path, json=body, headers=p[role].headers)
         assert r.status_code == 403, (method, path, r.status_code)

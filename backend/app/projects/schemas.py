@@ -1,7 +1,7 @@
 """Request and response models for projects."""
 import datetime as dt
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
@@ -18,6 +18,7 @@ ProjectKey = Annotated[str, BeforeValidator(_clean_key), Field(pattern=r"^[A-Z][
 ProjectName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120, pattern=NO_NUL),
 ]
+ProjectRole = Literal["manager", "member", "viewer"]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000, pattern=NO_NUL)]
 
 
@@ -47,9 +48,16 @@ class ProjectUpdate(BaseModel):
     target_end_date: dt.date | None = None
 
 
-class ProjectManagerOut(BaseModel):
+class ProjectPersonUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: ProjectRole
+
+
+class ProjectPersonOut(BaseModel):
     user_id: uuid.UUID
     full_name: str
+    role: ProjectRole  # what they can do now, which can be less than their saved role
 
 
 class ProjectOut(BaseModel):
@@ -62,7 +70,8 @@ class ProjectOut(BaseModel):
     projected_end_date: dt.date | None  # null until scheduling is built
     archived_at: dt.datetime | None
     version: int
-    managers: list[ProjectManagerOut]
-    # For the caller, and true even when archived, so the UI can offer Restore.
-    # It only decides what the UI shows: the server still checks every write.
+    people: list[ProjectPersonOut]  # without admins, who have full access to every project
+    # These are about the caller, and stay the same when the project is archived, so the UI
+    # can offer Restore. They only decide what the UI shows: the server still checks every write.
+    my_role: Literal["admin", "manager", "member", "viewer"]
     can_manage: bool

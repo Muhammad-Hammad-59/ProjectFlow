@@ -2,7 +2,7 @@
 
 These mirror schema.sql column for column. Alembic autogenerates tables,
 columns, indexes and foreign keys from this file; the triggers (loop check,
-one-admin rule, manager role for project managers, subtask depth, append-only
+one-admin rule, allowed project roles, subtask depth, append-only
 log, updated_at) are created by hand in the Alembic migrations, because
 autogenerate does not see triggers.
 """
@@ -37,6 +37,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 # Value sets, shared with Pydantic schemas so API and DB agree.
 ROLES = ("admin", "manager", "member", "viewer")
+PROJECT_ROLES = ("manager", "member", "viewer")
 TASK_KINDS = ("task", "milestone")
 TASK_STATUSES = ("todo", "in_progress", "in_review", "done")
 PRIORITIES = ("low", "medium", "high", "urgent")
@@ -286,30 +287,33 @@ class Project(Base):
     )
 
 
-class ProjectManager(Base):
-    """Someone with the manager role who may edit, archive and restore this project.
+class ProjectMember(Base):
+    """Someone's role in one project. It's separate from their workspace role.
 
-    A trigger checks their role when a row is added or changed. If their role changes
-    later, the row may remain, so permission checks must also check their current role.
+    A trigger checks that their workspace role allows it when a row is added or changed:
+    admins can't have one, and workspace viewers can only be viewers. If their workspace role
+    changes later, the row may remain, so permission checks must also check that role.
     """
 
-    __tablename__ = "project_managers"
+    __tablename__ = "project_members"
     __table_args__ = (
-        PrimaryKeyConstraint("project_id", "user_id", name="project_managers_pkey"),
+        PrimaryKeyConstraint("project_id", "user_id", name="project_members_pkey"),
         ForeignKeyConstraint(
             ["workspace_id", "project_id"], ["projects.workspace_id", "projects.id"],
-            name="project_managers_project_fkey", ondelete="CASCADE",
+            name="project_members_project_fkey", ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
             ["workspace_id", "user_id"], ["memberships.workspace_id", "memberships.user_id"],
-            name="project_managers_member_fkey", ondelete="CASCADE",
+            name="project_members_member_fkey", ondelete="CASCADE",
         ),
-        Index("project_managers_member_idx", "workspace_id", "user_id"),
+        CheckConstraint(_in("role", PROJECT_ROLES), name="role_valid"),
+        Index("project_members_member_idx", "workspace_id", "user_id"),
     )
 
     workspace_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     project_id: Mapped[uuid.UUID]
     user_id: Mapped[uuid.UUID]
+    role: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class Sprint(Base):

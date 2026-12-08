@@ -1,16 +1,17 @@
 """Who may touch a workspace. Every workspace route goes through one of these.
 
     AnyMember  read routes: any member, any role
-    Editor     write routes: admins, managers and members; viewers get 403.
-               Never use it for project settings: members must not change those.
+    Editor     project and task writes: admins, managers and members; viewers get 403.
+               It only refuses workspace viewers, and never gives permission to change
+               a project or its tasks. That depends on the caller's role in the project:
+               see `lock_project` in app/projects/access.py.
     Inviter    invite management routes: admins and managers. The team service
                also limits managers to member and viewer invites.
-    Admin      settings, role changes, removing people, creating projects and
-               assigning their managers: admins only
+    Admin      settings, role changes, removing people and creating projects: admins only
 
 These read the caller's role before the request waits for any lock. Services check it
 again, with the same `require_...` functions, after `lock_caller` or `lock_memberships`
-in app/workspaces/service.py.
+in app/workspaces/service.py. `lock_project` does both for project and task writes.
 """
 import uuid
 from typing import Annotated
