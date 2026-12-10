@@ -1,12 +1,15 @@
 "use client";
 
-// Task panel: view, edit and delete one task, and manage its subtasks. It slides in from the right,
-// and fills the screen on phones. Viewers, and everyone on archived projects, see plain text.
+// Task panel: view, edit and delete one task, manage its subtasks, and read and add comments. It
+// slides in from the right, and fills the screen on phones. Viewers, and everyone on archived
+// projects, see plain text.
 
 import { CornerUpLeft, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { ConfirmRequest } from "@/components/confirm-dialog";
+import { InlineConfirm } from "@/components/inline-confirm";
+import { TaskComments } from "@/components/task-comments";
 import {
   changedTaskFields,
   parseEstimate,
@@ -99,6 +102,7 @@ function PanelBody({
   const [pending, setPending] = useState<string | null>(null); // what is saving
   const [ask, setAsk] = useState<ConfirmRequest | null>(null);
   const [newSubtask, setNewSubtask] = useState("");
+  const [commentDraft, setCommentDraft] = useState(false); // unsent comment text
 
   const subtasks = tasks
     .filter((t) => t.parent_id === live.id)
@@ -117,10 +121,12 @@ function PanelBody({
   useEffect(() => {
     canCloseRef.current = () => {
       if (pending) return false;
-      if (!dirty) return true;
+      if (!dirty && !commentDraft) return true;
       setAsk({
         title: "Discard your changes?",
-        body: `Your changes to ${live.key} haven't been saved.`,
+        body: dirty
+          ? `Your changes to ${live.key} haven't been saved.`
+          : `Your comment on ${live.key} hasn't been sent.`,
         confirmLabel: "Discard",
         destructive: true,
         run: async () => onClose(),
@@ -462,6 +468,8 @@ function PanelBody({
         </section>
       )}
 
+      <TaskComments task={live} onRefused={onRefused} onDraftChange={setCommentDraft} />
+
       {editable && (
         <div className="mt-auto border-t border-border pt-5">
           <Button
@@ -481,39 +489,6 @@ function PanelBody({
 }
 
 // ---- pieces ----
-
-/** A question inside the panel, instead of a second dialog on top of it. */
-function InlineConfirm({ request, onClose }: { request: ConfirmRequest; onClose: () => void }) {
-  const confirmButton = useRef<HTMLButtonElement>(null);
-  // Move focus here, so keyboard and screen reader users know a question was asked.
-  useEffect(() => confirmButton.current?.focus(), []);
-  return (
-    <div role="alertdialog" aria-labelledby="tp-ask-title" aria-describedby="tp-ask-body" className="grid gap-3 rounded-lg bg-subtle p-4">
-      <p id="tp-ask-title" className="font-semibold">
-        {request.title}
-      </p>
-      <p id="tp-ask-body" className="text-muted-foreground">
-        {request.body}
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          ref={confirmButton}
-          type="button"
-          variant={request.destructive ? "destructive" : "default"}
-          onClick={() => {
-            onClose();
-            request.run();
-          }}
-        >
-          {request.confirmLabel}
-        </Button>
-        <Button type="button" variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
-    </div>
-  );
-}
 
 function ReadOnlyTask({ task, tasks }: { task: Task; tasks: Task[] }) {
   return (

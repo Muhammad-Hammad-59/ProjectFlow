@@ -1,5 +1,5 @@
 """Fixtures and helpers shared by the API tests: users, a team with every role, invites,
-projects and their people, tasks, role changes, and requests at the same moment.
+projects and their people, tasks, comments, role changes, and requests at the same moment.
 
 conftest.py loads this as a pytest plugin, so tests use the fixtures without importing them.
 Import the helpers and `Person` with `from tests.api_fixtures import ...`.
@@ -16,6 +16,8 @@ from sqlalchemy import delete, select, text, update
 
 from app.db.models import (
     ActivityLog,
+    Comment,
+    CommentMention,
     Invitation,
     Membership,
     Project,
@@ -334,6 +336,46 @@ def task_logs(project_id):
     with SessionLocal() as db:
         return list(db.scalars(select(ActivityLog).where(
             ActivityLog.project_id == uuid.UUID(project_id), ActivityLog.entity_type == "task")
+            .order_by(ActivityLog.id)))
+
+
+# ---------- comments ----------
+
+def comments_url(ws_id, project_id, task_id, comment_id=None):
+    base = f"{tasks_url(ws_id, project_id, task_id)}/comments"
+    return f"{base}/{comment_id}" if comment_id else base
+
+
+def mention(p: Person) -> str:
+    """How the body stores a mention."""
+    return f"@[{p.id}]"
+
+
+def create_comment(client, ws_id, project_id, task_id, by: Person, body="Looks good"):
+    return client.post(comments_url(ws_id, project_id, task_id), json={"body": body}, headers=by.headers)
+
+
+def make_comment(client, ws_id, project_id, task_id, by: Person, body="Looks good"):
+    r = create_comment(client, ws_id, project_id, task_id, by, body)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def comment_rows(task_id):
+    """Every saved comment on the task, deleted ones too, with its mention ids, to prove a
+    request changed nothing."""
+    with SessionLocal() as db:
+        comments = db.scalars(select(Comment).where(Comment.task_id == uuid.UUID(task_id)).order_by(Comment.id))
+        return [(str(c.id), c.body, c.edited_at, c.deleted_at,
+                 sorted(str(u) for u in db.scalars(select(CommentMention.user_id)
+                                                   .where(CommentMention.comment_id == c.id))))
+                for c in comments]
+
+
+def comment_logs(project_id):
+    with SessionLocal() as db:
+        return list(db.scalars(select(ActivityLog).where(
+            ActivityLog.project_id == uuid.UUID(project_id), ActivityLog.entity_type == "comment")
             .order_by(ActivityLog.id)))
 
 

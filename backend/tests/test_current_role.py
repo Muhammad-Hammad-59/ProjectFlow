@@ -9,8 +9,12 @@ from dataclasses import dataclass
 import pytest
 from sqlalchemy import delete, func, select, update
 
+from app.comments import service as comments
+from app.comments.schemas import CommentCreate, CommentUpdate
 from app.db.models import (
     ActivityLog,
+    Comment,
+    CommentMention,
     Holiday,
     Invitation,
     Membership,
@@ -35,11 +39,15 @@ from tests.api_fixtures import (
     add_person,
     add_task,
     change_member,
+    comment_rows,
+    comments_url,
     hold_project,
     invite,
     join,
     lock_member,
+    make_comment,
     make_project,
+    mention,
     overlap,
     person_url,
     project_body,
@@ -70,6 +78,7 @@ class World:
     invite: str
     holiday: str
     task: str
+    comment: str  # by `helper`, on `task`
 
 
 @pytest.fixture
@@ -91,7 +100,8 @@ def world(client, person, team):
     pending = invite(client, ws_id, p["admin"], EMAIL, "viewer").json()["id"]
     holiday = client.post(f"/api/workspaces/{ws_id}/holidays", json={"date": "2026-12-25", "name": "Christmas"},
                           headers=p["admin"].headers).json()["id"]
-    return World(ws_id, p, active, archived, pending, holiday, task)
+    comment = make_comment(client, ws_id, active, task, p["helper"])["id"]
+    return World(ws_id, p, active, archived, pending, holiday, task, comment)
 
 
 # ---------- every write ----------
@@ -99,12 +109,16 @@ def world(client, person, team):
 PROJECT_WRITES = ["edit project", "archive project", "restore project"]
 PEOPLE_WRITES = ["set person", "remove person"]
 TASK_WRITES = ["create task", "edit task", "move task", "delete task"]
+COMMENT_WRITES = ["create comment", "edit comment", "delete comment"]
 INVITE_WRITES = ["create invite", "renew invite", "revoke invite"]
 OTHER_WRITES = ["create project", "change role", "remove member", "edit settings", "add holiday", "delete holiday"]
 
 # Writes that lock a project or invite before the caller's membership.
 LOCKING_CASES = [*[(by, w) for by in ("admin", "manager", "lead") for w in PROJECT_WRITES + PEOPLE_WRITES],
                  *[(by, w) for by in ("admin", "manager", "helper") for w in TASK_WRITES],
+                 # Only the author can edit a comment.
+                 *[(by, w) for by in ("admin", "manager", "helper") for w in COMMENT_WRITES
+                   if w != "edit comment" or by == "helper"],
                  *[(by, w) for by in ("admin", "manager") for w in INVITE_WRITES]]
 ALL_CASES = [*LOCKING_CASES, *[("admin", w) for w in OTHER_WRITES]]
 
@@ -125,6 +139,9 @@ def send(client, w: World, write, by: Person, invite_role="member"):
         "edit task": ("PATCH", tasks_url(w.ws_id, w.project, w.task), {"version": 1, "title": "Changed"}),
         "move task": ("POST", f"{tasks_url(w.ws_id, w.project, w.task)}/move", {"version": 1, "status": "done"}),
         "delete task": ("DELETE", tasks_url(w.ws_id, w.project, w.task), None),
+        "create comment": ("POST", comments_url(w.ws_id, w.project, w.task), {"body": "New"}),
+        "edit comment": ("PATCH", comments_url(w.ws_id, w.project, w.task, w.comment), {"body": "Changed"}),
+        "delete comment": ("DELETE", comments_url(w.ws_id, w.project, w.task, w.comment), None),
         "create invite": ("POST", f"{base}/invitations", {"email": EMAIL, "role": invite_role}),
         "renew invite": ("POST", f"{base}/invitations/{w.invite}/renew", None),
         "revoke invite": ("DELETE", f"{base}/invitations/{w.invite}", None),
@@ -167,6 +184,13 @@ def run_in(db, w: World, write, by: Person):
             tasks.move_task(db, actor, caller, project_id, uuid.UUID(w.task), TaskMove(version=1, status="done"))
         case "delete task":
             tasks.delete_task(db, actor, caller, project_id, uuid.UUID(w.task))
+        case "create comment":
+            comments.create_comment(db, actor, caller, project_id, uuid.UUID(w.task), CommentCreate(body="New"))
+        case "edit comment":
+            comments.update_comment(db, actor, caller, project_id, uuid.UUID(w.task), uuid.UUID(w.comment),
+                                    CommentUpdate(body="Changed"))
+        case "delete comment":
+            comments.delete_comment(db, actor, caller, project_id, uuid.UUID(w.task), uuid.UUID(w.comment))
         case "create invite":
             team_service.create_invitation(db, actor, ws, InviteIn(email=EMAIL, role="member"))
         case "renew invite":
@@ -205,6 +229,12 @@ def saved_except(ws_id, p: Person):
             if model in (Membership, ProjectMember):
                 query = query.where(table.c.user_id != uuid.UUID(p.id))
             rows += [(table.name, repr(tuple(row))) for row in db.execute(query)]
+        # Comments and their mentions have no workspace_id, so find them through their task.
+        in_workspace = Task.workspace_id == uuid.UUID(ws_id)
+        for query in (select(Comment.__table__).join(Task, Task.id == Comment.task_id).where(in_workspace),
+                      select(CommentMention.__table__).join(Comment, Comment.id == CommentMention.comment_id)
+                      .join(Task, Task.id == Comment.task_id).where(in_workspace)):
+            rows += [("comments", repr(tuple(row))) for row in db.execute(query)]
     return sorted(rows)
 
 
@@ -282,7 +312,7 @@ def test_project_role_changes_while_waiting(client, world, caller, write, new_ro
 
 
 @pytest.mark.parametrize(("new_role", "code"), [("viewer", 403), (None, 404)])
-@pytest.mark.parametrize("write", TASK_WRITES)
+@pytest.mark.parametrize("write", TASK_WRITES + COMMENT_WRITES)
 def test_project_member_changes_while_waiting_to_change_tasks(client, world, write, new_role, code):
     by = world.people["helper"]
     theirs = ProjectMember.user_id == uuid.UUID(by.id)
@@ -296,6 +326,29 @@ def test_project_member_changes_while_waiting_to_change_tasks(client, world, wri
     r = overlap(change, lambda: send(client, world, write, by))
     assert r.status_code == code, r.text
     assert saved_except(world.ws_id, by) == before
+
+
+@pytest.mark.parametrize("change", ["project", "workspace"])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_mentioned_person_loses_access_while_waiting(client, world, method, change):
+    """`worker` is removed from the project, or from the workspace, while the comment waits."""
+    by, worker = world.people["helper"], world.people["worker"]
+
+    def remove(db):
+        if change == "project":
+            hold_project(db, world.project)
+            db.execute(delete(ProjectMember).where(ProjectMember.user_id == uuid.UUID(worker.id)))
+        else:
+            db.execute(role_sql(world.ws_id, worker, None))
+
+    url = comments_url(world.ws_id, world.project, world.task, world.comment if method == "PATCH" else None)
+    # Only the comments and the caller's log rows: removing `worker` also unassigns their task.
+    before = comment_rows(world.task), logged_by(world.ws_id, by)
+    r = overlap(remove, lambda: client.request(method, url, json={"body": f"Hi {mention(worker)}"},
+                                               headers=by.headers))
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "You can only mention people who can see this project."
+    assert (comment_rows(world.task), logged_by(world.ws_id, by)) == before
 
 
 # ---------- an admin becomes a manager ----------
