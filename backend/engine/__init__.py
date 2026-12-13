@@ -6,6 +6,7 @@ from engine.calendar import Calendar
 from engine.graph import CycleError
 from engine.models import Link, ScheduleResult, Task, TaskSchedule
 from engine.scheduler import schedule
+from engine.summary import summarize, working_days_between
 
 __all__ = [
     "Calendar",
@@ -15,4 +16,6 @@ __all__ = [
     "Task",
     "TaskSchedule",
     "schedule",
+    "summarize",
+    "working_days_between",
 ]

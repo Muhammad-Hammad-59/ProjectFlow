@@ -1,13 +1,14 @@
 "use client";
 
-// The project's List view: a sortable, filterable table of tasks and subtasks. Editors can
-// create tasks and change their status in each row.
+// The project's List view: a sortable, filterable table of tasks and subtasks, with their
+// calculated dates and slack. Editors can create tasks and change their status in each row.
 
 import { ArrowDown, ArrowUp, ArrowUpDown, CornerDownRight, Plus } from "lucide-react";
 import { useState } from "react";
 
 import { EmptyState } from "@/components/empty-state";
 import { LoadError } from "@/components/load-error";
+import { CriticalLabel, MilestoneIcon, ScheduleDay, slackLabel } from "@/components/task-schedule";
 import { closeSubtasksRequest, useTaskView } from "@/components/task-view";
 import { Avatar } from "@/components/ui/avatar-stack";
 import { PriorityBadge, StatusBadge } from "@/components/ui/badge";
@@ -45,6 +46,9 @@ const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "owner", label: "Owner" },
   { key: "priority", label: "Priority" },
   { key: "estimate", label: "Estimate" },
+  { key: "start", label: "Start" },
+  { key: "end", label: "End" },
+  { key: "slack", label: "Slack" },
 ];
 
 export function TaskList() {
@@ -141,12 +145,15 @@ export function TaskList() {
           <TableBody>
             {rows.map(({ task, isSubtask, dimmed }) => (
               <TableRow key={task.id} className={cn(dimmed && "text-muted-foreground")}>
-                <TableCell className="font-mono text-xs text-muted-foreground">{task.key}</TableCell>
+                <TableCell className={cn("font-mono text-xs text-muted-foreground", task.is_critical && "text-critical")}>
+                  {task.key}
+                </TableCell>
                 <TableCell className="max-w-[28rem] min-w-56 whitespace-normal">
                   <span className={cn("flex items-start gap-2", isSubtask && "pl-6")}>
                     {isSubtask && (
                       <CornerDownRight aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     )}
+                    {task.kind === "milestone" && <MilestoneIcon className="mt-1 text-muted-foreground" />}
                     <button
                       type="button"
                       onClick={() => openPanel(task.id)}
@@ -206,6 +213,15 @@ export function TaskList() {
                   <PriorityBadge priority={task.priority} />
                 </TableCell>
                 <TableCell className="tabular-nums">{estimateLabel(task, tasks)}</TableCell>
+                <TableCell>
+                  <ScheduleDay iso={task.scheduled_start} />
+                </TableCell>
+                <TableCell>
+                  <ScheduleDay iso={task.scheduled_end} />
+                </TableCell>
+                <TableCell className="whitespace-nowrap tabular-nums">
+                  {task.is_critical ? <CriticalLabel /> : slackLabel(task)}
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>

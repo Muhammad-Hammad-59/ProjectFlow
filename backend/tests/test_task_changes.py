@@ -83,12 +83,13 @@ def test_edit_saves_and_logs_only_changes_and_increases_the_version_once(client,
     assert r.status_code == 200
     changed = {"title": "New", "description": None, "status": "in_progress", "estimate": 1.5,
                "estimate_unit": "hours", "version": 2,
+               "scheduled_end": "2026-12-01",  # 2 days became 1.5 hours, so it now takes 1 day
                "owner": {"user_id": p["manager"].id, "full_name": "Manager Person"}}
     assert r.json() == task | changed
     assert list_tasks(client, ws_id, project, p["viewer"]) == [r.json()]  # it was committed
     log = task_logs(project)[-1]
     assert (log.action, str(log.task_id), str(log.actor_id)) == ("updated", task["id"], p["manager"].id)
-    assert log.request_id is None
+    assert log.request_id is not None  # a new estimate recalculates, and those rows share it
     assert log.changes == {
         "title": {"old": "Old", "new": "New"}, "description": {"old": "Text", "new": None},
         "status": {"old": "todo", "new": "in_progress"}, "estimate": {"old": 2, "new": 1.5},

@@ -9,6 +9,8 @@ import { stripAccents } from "@/lib/utils";
 export { PRIORITY_LABEL, STATUS_LABEL, type Priority, type TaskStatus };
 
 export type EstimateUnit = "hours" | "days";
+/** A milestone is a point in time: it takes no days and has no estimate. */
+export type TaskKind = "task" | "milestone";
 
 /** In their logical order, for sorting and dropdowns. */
 export const STATUSES: readonly TaskStatus[] = ["todo", "in_progress", "in_review", "done"];
@@ -30,6 +32,14 @@ export interface Task {
   position: string;
   subtasks_total: number;
   subtasks_done: number;
+  kind: TaskKind;
+  // Worked out by the server after every change that moves dates; null only until the
+  // project is first recalculated. A parent shows its subtasks' summary.
+  scheduled_start: string | null;
+  scheduled_end: string | null;
+  slack_days: number | null; // working days it can slip without moving the project's end
+  is_critical: boolean;
+  waits_for: string[]; // ids of the tasks it can't start before
   version: number;
 }
 
@@ -42,6 +52,7 @@ export interface TaskCreate {
   priority?: Priority;
   estimate?: number;
   estimate_unit?: EstimateUnit;
+  kind?: TaskKind;
 }
 
 /**
@@ -57,6 +68,7 @@ export interface TaskUpdate {
   priority?: Priority;
   estimate?: number;
   estimate_unit?: EstimateUnit;
+  kind?: TaskKind;
   close_subtasks?: boolean;
 }
 
@@ -87,6 +99,15 @@ export const tasksApi = {
     api.post<Task>(`${taskPath(ws, projectId, id)}/move`, body),
   /** Also deletes its subtasks. */
   remove: (ws: string, projectId: string, id: string) => api.delete(taskPath(ws, projectId, id)),
+};
+
+/** "Task waits for predecessor". Both recalculate the project's dates. */
+export const linksApi = {
+  /** Returns the waiting task with its new dates. A loop, a parent or a duplicate gives 409. */
+  add: (ws: string, projectId: string, taskId: string, predecessorId: string) =>
+    api.post<Task>(`${taskPath(ws, projectId, taskId)}/links`, { predecessor_id: predecessorId }),
+  remove: (ws: string, projectId: string, taskId: string, predecessorId: string) =>
+    api.delete(`${taskPath(ws, projectId, taskId)}/links/${encodeURIComponent(predecessorId)}`),
 };
 
 // ---- rules ----
@@ -124,6 +145,7 @@ function amount(value: number, unit: EstimateUnit): string {
 
 /** "3 days", "4 hours", or "—" for none. A parent shows its subtasks' totals: "3 days + 4 hours". */
 export function estimateLabel(task: Task, tasks: readonly Task[]): string {
+  if (task.kind === "milestone") return "Milestone";
   const subs = subtasksOf(task, tasks);
   if (subs.length === 0) return task.estimate > 0 ? amount(task.estimate, task.estimate_unit) : "—";
   const total = (unit: EstimateUnit) =>
@@ -134,7 +156,7 @@ export function estimateLabel(task: Task, tasks: readonly Task[]): string {
 
 // ---- sorting and filters ----
 
-export type SortKey = "key" | "title" | "status" | "owner" | "priority" | "estimate";
+export type SortKey = "key" | "title" | "status" | "owner" | "priority" | "estimate" | "start" | "end" | "slack";
 
 export interface TaskSort {
   key: SortKey;
@@ -183,14 +205,28 @@ function comparator(sort: TaskSort, tasks: readonly Task[], hoursPerDay: number)
         return estimateHours(a, tasks, hoursPerDay) - estimateHours(b, tasks, hoursPerDay);
       case "owner":
         return (a.owner?.full_name ?? "").localeCompare(b.owner?.full_name ?? "");
+      case "start":
+        return (a.scheduled_start ?? "").localeCompare(b.scheduled_start ?? "");
+      case "end":
+        return (a.scheduled_end ?? "").localeCompare(b.scheduled_end ?? "");
+      case "slack":
+        return (a.slack_days ?? 0) - (b.slack_days ?? 0);
     }
   };
   return (a: Task, b: Task): number => {
-    // Unassigned tasks stay last either way, so they don't push the owners out of view.
-    if (sort.key === "owner" && (a.owner === null) !== (b.owner === null)) return a.owner ? -1 : 1;
+    // Unassigned tasks, and tasks not scheduled yet, stay last either way.
+    const missing = (t: Task) => (sort.key === "owner" ? t.owner : scheduleValue(t, sort.key)) === null;
+    if (missing(a) !== missing(b)) return missing(a) ? 1 : -1;
     const result = compare(a, b) * (sort.descending ? -1 : 1);
     return result || a.number - b.number;
   };
+}
+
+function scheduleValue(task: Task, key: SortKey): string | number | null | undefined {
+  if (key === "start") return task.scheduled_start;
+  if (key === "end") return task.scheduled_end;
+  if (key === "slack") return task.slack_days;
+  return undefined;
 }
 
 export interface TaskRow {

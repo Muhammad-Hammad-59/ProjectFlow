@@ -3,13 +3,14 @@
 Check that the caller can see the project first, with `access.get_project()`.
 """
 import uuid
+from collections import defaultdict
 from collections.abc import Sequence
 
 from fastapi import HTTPException, status
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Project, Task, User
+from app.db.models import Dependency, Project, Task, User
 from app.tasks.schemas import TaskOut, TaskOwnerOut
 
 
@@ -31,7 +32,7 @@ def get_task(db: Session, project: Project, task_id: uuid.UUID) -> Task:
 
 
 def to_out_list(db: Session, project: Project, tasks: Sequence[Task]) -> list[TaskOut]:
-    """Uses one query for owner names and one for progress, however many tasks there are."""
+    """Uses one query each for owner names, progress and links, however many tasks there are."""
     if not tasks:
         return []
     owner_ids = {t.owner_id for t in tasks if t.owner_id}
@@ -42,6 +43,15 @@ def to_out_list(db: Session, project: Project, tasks: Sequence[Task]) -> list[Ta
         .where(Task.project_id == project.id, Task.deleted_at.is_(None),
                Task.parent_id.in_([t.id for t in tasks]))
         .group_by(Task.parent_id))}
+    waits_for: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+    for successor_id, predecessor_id in db.execute(
+        select(Dependency.successor_id, Dependency.predecessor_id)
+        .join(Task, Task.id == Dependency.predecessor_id)
+        .where(Dependency.project_id == project.id, Task.deleted_at.is_(None),
+               Dependency.successor_id.in_([t.id for t in tasks]))
+        .order_by(Task.number)
+    ):
+        waits_for[successor_id].append(predecessor_id)
     out = []
     for t in tasks:
         total, done = progress.get(t.id, (0, 0))
@@ -51,7 +61,9 @@ def to_out_list(db: Session, project: Project, tasks: Sequence[Task]) -> list[Ta
             owner=TaskOwnerOut(user_id=t.owner_id, full_name=names[t.owner_id]) if t.owner_id in names else None,
             status=t.status, priority=t.priority, estimate=float(t.estimate),
             estimate_unit=t.estimate_unit, position=t.position,
-            subtasks_total=total, subtasks_done=done, version=t.version,
+            subtasks_total=total, subtasks_done=done, kind=t.kind,
+            scheduled_start=t.scheduled_start, scheduled_end=t.scheduled_end, slack_days=t.slack_days,
+            is_critical=t.is_critical, waits_for=waits_for[t.id], version=t.version,
         ))
     return out
 

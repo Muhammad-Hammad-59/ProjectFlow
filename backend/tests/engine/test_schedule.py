@@ -127,6 +127,36 @@ def test_task_with_no_links_starts_on_project_start_and_has_slack_to_project_end
     assert not logo.is_critical
 
 
+# --- Empty and milestone-only projects ------------------------------------------
+# The engine still returns a project_end here (the first working day); the service
+# saves null instead, because nothing takes any time.
+
+SAT = date(2026, 10, 31)
+
+
+def test_empty_project_has_no_tasks():
+    result = schedule([], [], project_start=SAT, calendar=cal())
+    assert result.tasks == {}
+    assert result.project_end == MON
+
+
+def test_milestones_only_sit_on_the_first_working_day():
+    tasks = [Task(id="kickoff", duration=0), Task(id="launch", duration=0)]
+    result = schedule(tasks, [link("kickoff", "launch")], project_start=SAT, calendar=cal())
+    for task_id in ("kickoff", "launch"):
+        assert (result.tasks[task_id].start, result.tasks[task_id].end) == (MON, MON)
+    assert result.project_end == MON
+
+
+def test_milestone_without_predecessors_counts_slack_from_the_day_it_shows():
+    # Shown on Monday; the project ends Wednesday, so it can move 2 days, not 3.
+    tasks = [Task(id="kickoff", duration=0), Task(id="work", duration=3), Task(id="start", duration=0)]
+    result = schedule(tasks, [link("start", "work")], project_start=MON, calendar=cal())
+    assert (result.tasks["kickoff"].start, result.tasks["kickoff"].slack) == (MON, 2)
+    # One that something waits for at the start is critical.
+    assert (result.tasks["start"].slack, result.tasks["start"].is_critical) == (0, True)
+
+
 # --- Loops --------------------------------------------------------------------
 
 

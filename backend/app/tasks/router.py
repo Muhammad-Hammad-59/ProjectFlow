@@ -8,8 +8,8 @@ from fastapi import APIRouter, status
 from app.auth.deps import CurrentUser
 from app.db.session import Db
 from app.projects.access import get_project
-from app.tasks import reading, service
-from app.tasks.schemas import TaskCreate, TaskMove, TaskOut, TaskUpdate
+from app.tasks import links, reading, service
+from app.tasks.schemas import LinkCreate, TaskCreate, TaskMove, TaskOut, TaskUpdate
 from app.workspaces.deps import AnyMember, Editor
 
 router = APIRouter(prefix="/api/workspaces/{workspace_id}/projects/{project_id}/tasks", tags=["tasks"])
@@ -59,6 +59,29 @@ def move_task(
     out = reading.to_out(db, project, task)
     db.commit()
     return out
+
+
+@router.post("/{task_id}/links", status_code=status.HTTP_201_CREATED)
+def add_link(
+    project_id: uuid.UUID, task_id: uuid.UUID, data: LinkCreate,
+    membership: Editor, user: CurrentUser, db: Db,
+) -> TaskOut:
+    """The task will wait for `predecessor_id`. Returns it with its new dates. Other tasks' dates
+    and the project's end can change too, so reload them."""
+    project, task = links.add_link(db, user, membership, project_id, task_id, data.predecessor_id)
+    out = reading.to_out(db, project, task)
+    db.commit()
+    return out
+
+
+@router.delete("/{task_id}/links/{predecessor_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_link(
+    project_id: uuid.UUID, task_id: uuid.UUID, predecessor_id: uuid.UUID,
+    membership: Editor, user: CurrentUser, db: Db,
+) -> None:
+    """The task no longer waits for `predecessor_id`."""
+    links.remove_link(db, user, membership, project_id, task_id, predecessor_id)
+    db.commit()
 
 
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)

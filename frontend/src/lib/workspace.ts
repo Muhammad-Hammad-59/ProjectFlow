@@ -75,6 +75,12 @@ export function saveWorkspaceId(id: string): void {
   }
 }
 
+/** "2026-12-25" → "Fri 25 Dec", for tables and cards; `formatDay()` gives the year too. */
+export function formatShortDay(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+}
+
 /** "2026-12-25" → "Fri 25 Dec 2026", without timezone shifts. */
 export function formatDay(iso: string): string {
   const [y, m, d] = iso.split("-").map(Number);

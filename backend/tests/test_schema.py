@@ -177,6 +177,20 @@ def test_concurrent_opposite_links_cannot_both_commit():
     setup.close()
 
 
+def test_adding_a_link_does_not_block_log_rows(two_connections):
+    """The loop trigger locks the project. A log row's foreign key takes a KEY SHARE lock on it,
+    which FOR NO KEY UPDATE (0005) allows. FOR UPDATE would make it wait, and could deadlock.
+    """
+    setup, first, second, ws, p, _ = two_connections
+    a, b = make_task(setup, ws, p, "A"), make_task(setup, ws, p, "B")
+    link(first, p, a, b)  # not committed: the trigger's project lock is held
+    second.execute("SET lock_timeout = '2s'")
+    second.execute("""INSERT INTO activity_log (workspace_id, project_id, entity_type, entity_id, action, changes)
+                      VALUES (%s, %s, 'project', %s, 'updated', '{}')""", (ws, p, p))
+    second.rollback()
+    first.rollback()
+
+
 # ---------- tasks ----------
 
 def test_owner_must_be_member(world):

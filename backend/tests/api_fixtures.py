@@ -218,6 +218,11 @@ def get_project(client, ws_id, project_id, by: Person):
     return r.json()
 
 
+def project_version(project_id):
+    with SessionLocal() as db:
+        return db.scalar(select(Project.version).where(Project.id == uuid.UUID(project_id)))
+
+
 def project_logs(project_id):
     with SessionLocal() as db:
         return list(db.scalars(select(ActivityLog).where(ActivityLog.project_id == uuid.UUID(project_id))
@@ -333,9 +338,18 @@ def set_task(task_id, **values):
 
 
 def task_logs(project_id):
+    """The project's task log rows, without `rescheduled` ones (see `schedule_logs()`)."""
     with SessionLocal() as db:
         return list(db.scalars(select(ActivityLog).where(
-            ActivityLog.project_id == uuid.UUID(project_id), ActivityLog.entity_type == "task")
+            ActivityLog.project_id == uuid.UUID(project_id), ActivityLog.entity_type == "task",
+            ActivityLog.action != "rescheduled").order_by(ActivityLog.id)))
+
+
+def schedule_logs(project_id):
+    """The rows a recalculation wrote for the project's tasks whose dates moved."""
+    with SessionLocal() as db:
+        return list(db.scalars(select(ActivityLog).where(
+            ActivityLog.project_id == uuid.UUID(project_id), ActivityLog.action == "rescheduled")
             .order_by(ActivityLog.id)))
 
 

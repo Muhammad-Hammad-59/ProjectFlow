@@ -5,7 +5,16 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import delete, func, select
 
-from app.db.models import ActivityLog, Membership, Project, ProjectMember, Task, User, Workspace
+from app.db.models import (
+    ActivityLog,
+    Dependency,
+    Membership,
+    Project,
+    ProjectMember,
+    Task,
+    User,
+    Workspace,
+)
 from app.db.session import SessionLocal
 from scripts import seed
 from tests.api_fixtures import PASSWORD
@@ -73,6 +82,13 @@ def test_creates_the_demo_and_logs_it(demo):
         assert {t.priority for t in tasks} == {"low", "medium", "high", "urgent"}
         assert {t.estimate_unit for t in tasks} == {"hours", "days"}
         assert any(t.parent_id for t in tasks) and any(t.owner_id is None for t in tasks)
+
+        # WEB is scheduled from its links and ends after its target, to show the late warning.
+        web = projects["WEB"]
+        launch = next(t for t in tasks if t.kind == "milestone")
+        assert launch.project_id == web.id and launch.is_critical
+        assert db.scalar(select(func.count()).select_from(Dependency).where(Dependency.project_id == web.id)) == 9
+        assert web.projected_end_date == launch.scheduled_end > web.target_end_date
 
         logged = set(db.scalars(select(ActivityLog.entity_id)
                                 .where(ActivityLog.workspace_id == ws.id, ActivityLog.action == "created")))

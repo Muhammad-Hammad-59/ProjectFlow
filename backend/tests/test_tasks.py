@@ -3,10 +3,10 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event
 
-from app.db.models import Membership, Project, User
-from app.db.session import SessionLocal, engine
+from app.db.models import Membership, User
+from app.db.session import engine
 from app.tasks import service
 from app.tasks.schemas import TaskCreate
 from app.team import service as team_service
@@ -22,10 +22,12 @@ from tests.api_fixtures import (
     make_task,
     make_workspace,
     overlap,
+    project_version,
     race,
     remove_person,
     saved_project,
     saved_task,
+    schedule_logs,
     set_archived,
     set_project,
     set_task,
@@ -49,11 +51,6 @@ def project(client, team):
     return project_id
 
 
-def project_version(project_id):
-    with SessionLocal() as db:
-        return db.scalar(select(Project.version).where(Project.id == uuid.UUID(project_id)))
-
-
 def create_in(db, ws_id, project_id, by: Person, **body):
     """The same change as `create_task()`, but not committed."""
     actor = db.get(User, uuid.UUID(by.id))
@@ -72,6 +69,9 @@ def test_defaults(client, team, project):
         "id": task["id"], "number": 1, "key": "WEB-1", "parent_id": None, "title": "Design",
         "description": None, "owner": None, "status": "todo", "priority": "medium", "estimate": 0,
         "estimate_unit": "days", "position": "50000000", "subtasks_total": 0, "subtasks_done": 0, "version": 1,
+        # One working day from the project's start (Tue 1 Dec 2026), and alone, so critical.
+        "kind": "task", "scheduled_start": "2026-12-01", "scheduled_end": "2026-12-01", "slack_days": 0,
+        "is_critical": True, "waits_for": [],
     }
     # It was committed, and a viewer can read it.
     assert list_tasks(client, ws_id, project, p["viewer"]) == [task]
@@ -89,8 +89,11 @@ def test_every_field_is_saved_and_logged(client, team, project):
     assert task["owner"] == {"user_id": p["admin"].id, "full_name": "Sara Admin"}
     log = task_logs(project)[-1]
     assert (log.action, str(log.entity_id), str(log.task_id)) == ("created", task["id"], task["id"])
-    assert (str(log.workspace_id), str(log.actor_id), log.request_id) == (ws_id, p["manager"].id, None)
-    assert log.changes == {**values, "number": 2, "owner_id": p["admin"].id}
+    assert (str(log.workspace_id), str(log.actor_id)) == (ws_id, p["manager"].id)
+    assert log.changes == {**values, "number": 2, "owner_id": p["admin"].id, "kind": "task"}
+    # Its dates were calculated in the same change.
+    [moved] = [row for row in schedule_logs(project) if str(row.task_id) == task["id"]]
+    assert moved.request_id == log.request_id is not None
 
 
 @pytest.mark.parametrize(("status", "started", "completed"), [
@@ -107,7 +110,7 @@ def test_status_times(client, team, project, status, started, completed):
     {"description": "x" * 5001}, {"description": "a\0b"},
     {"estimate": -1}, {"estimate": 9999.01}, {"estimate": 1.234}, {"estimate": "NaN"}, {"estimate_unit": "weeks"},
     {"status": "blocked"}, {"priority": "top"}, {"parent_id": "nope"}, {"owner_id": "nope"},
-    {"version": 1}, {"kind": "milestone"},
+    {"version": 1}, {"kind": "phase"},
 ])
 def test_invalid_input(client, team, project, body):
     ws_id, p = team

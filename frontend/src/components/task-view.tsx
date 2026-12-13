@@ -96,10 +96,14 @@ export function useTaskView() {
     }
   }
 
-  /** Show the saved task straight away, then reload: others may have changed too, like a parent. */
+  /**
+   * Show the saved task straight away, then reload: others may have changed too, like a parent,
+   * or other tasks' dates and the project's projected end after a recalculation.
+   */
   function saved(task: Task | null, message: string) {
     if (task) showTask(task);
     reload();
+    reloadProject();
     setDone(message);
   }
 

@@ -1,9 +1,11 @@
 "use client";
 
-// Dialog to create a project (admins) or edit one (admins and its managers).
+// Dialog to create a project (admins) or edit one (admins and its managers). A new start date
+// moves every task, so it shows a before and after first.
 
 import { useEffect, useRef, useState } from "react";
 
+import { SchedulePreview } from "@/components/schedule-preview";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -24,6 +26,7 @@ import {
   suggestKey,
   type Project,
 } from "@/lib/projects";
+import { needsPreview, planChangedMessage, previewApi, type Preview } from "@/lib/scheduling";
 
 // Without a limit, date inputs accept 6-digit years. Those don't compare correctly as text.
 const MAX_DATE = "9999-12-31";
@@ -32,7 +35,8 @@ const MAX_DATE = "9999-12-31";
  * Creates a project, or edits one if `edit` is set. A new project's key is suggested
  * from its name until the user edits the key.
  *
- * The parent closes the dialog in `onSaved`. If the user leaves the page while it
+ * The parent closes the dialog in `onSaved`, unless `stayOpen` is set: the plan changed while the
+ * user looked at the preview, and the dialog says so. If the user leaves the page while it
  * saves, `onSaved` is still called for an edit, but not for a new project.
  * Remount with a new `key` each time it opens, so it starts with the current values.
  */
@@ -51,7 +55,7 @@ export function ProjectFormDialog({
     /** Loads the project again. Null if that failed. Close the dialog if it can't be edited any more. */
     loadLatest: () => Promise<Project | null>;
   };
-  onSaved: (project: Project) => void;
+  onSaved: (project: Project, stayOpen?: boolean) => void;
 }) {
   // The version being edited. It must not follow edit.project, which can reload while the form
   // is open: sending its new version with these older values would overwrite someone's changes.
@@ -65,7 +69,8 @@ export function ProjectFormDialog({
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false); // the project changed, so offer the latest version
   const [notice, setNotice] = useState<string | null>(null);
-  const [pending, setPending] = useState<"saving" | "loading" | null>(null);
+  const [pending, setPending] = useState<"saving" | "loading" | "checking" | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null); // shown before saving a new start date
 
   const values = { name, description, start_date: start, target_end_date: target };
   const changes = base && changedFields(base, values);
@@ -108,10 +113,38 @@ export function ProjectFormDialog({
     }
     setError(null);
     setConflict(false);
+    if (base && changes?.start_date !== undefined) {
+      setPending("checking");
+      let result: Preview;
+      try {
+        result = await previewApi.project(workspaceId, base.id, { start_date: start, target_end_date: target });
+      } catch (err) {
+        setError(errorMessage(err));
+        setPending(null);
+        return;
+      }
+      setPending(null);
+      if (needsPreview(result)) {
+        setPreview(result);
+        return;
+      }
+    }
+    await save();
+  }
+
+  /** `agreed` is the preview the user said yes to, to say if the plan changed meanwhile. */
+  async function save(agreed?: Preview) {
     setPending("saving");
     try {
       if (base) {
-        onSaved(await projectsApi.update(workspaceId, base.id, { version: base.version, ...changes }));
+        const saved = await projectsApi.update(workspaceId, base.id, { version: base.version, ...changes });
+        const changed = agreed && planChangedMessage(agreed, saved.projected_end_date);
+        if (changed) {
+          setBase(saved);
+          setNotice(changed);
+          setPending(null);
+        }
+        onSaved(saved, Boolean(changed));
       } else {
         const created = await projectsApi.create(workspaceId, { key, ...values });
         if (shown.current) onSaved(created);
@@ -153,86 +186,104 @@ export function ProjectFormDialog({
             </DialogDescription>
           </DialogHeader>
 
-          {/* No autoFocus: the dialog already focuses this field when it opens. autoFocus would
-              do it too early, and closing the dialog couldn't return focus to the button. */}
-          <Field id="pr-name" label="Name">
-            <Input
-              id="pr-name"
-              required
-              maxLength={120}
-              autoComplete="off"
-              placeholder="Website Redesign"
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                if (!base && !keyEdited) setKey(suggestKey(e.target.value));
-              }}
-            />
-          </Field>
+          {/* Locked while the preview shows, so it always matches the values being saved. */}
+          <fieldset disabled={preview !== null} className="contents">
+            {/* No autoFocus: the dialog already focuses this field when it opens. autoFocus would
+                do it too early, and closing the dialog couldn't return focus to the button. */}
+            <Field id="pr-name" label="Name">
+              <Input
+                id="pr-name"
+                required
+                maxLength={120}
+                autoComplete="off"
+                placeholder="Website Redesign"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (!base && !keyEdited) setKey(suggestKey(e.target.value));
+                }}
+              />
+            </Field>
 
-          <Field
-            id="pr-key"
-            label="Key"
-            hint={
-              base
-                ? "The key can't be changed."
-                : `2 to 10 letters or numbers, starting with a letter. Task IDs use it, like ${key || "WR"}-1.`
-            }
-          >
-            <Input
+            <Field
               id="pr-key"
-              required
-              readOnly={base !== null}
-              maxLength={10}
-              pattern={PROJECT_KEY_PATTERN}
-              title={base ? undefined : "2 to 10 letters or numbers, starting with a letter"}
-              aria-describedby="pr-key-hint"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="WR"
-              value={key}
-              onChange={(e) => {
-                setKeyEdited(true);
-                setKey(e.target.value.toUpperCase().trim());
+              label="Key"
+              hint={
+                base
+                  ? "The key can't be changed."
+                  : `2 to 10 letters or numbers, starting with a letter. Task IDs use it, like ${key || "WR"}-1.`
+              }
+            >
+              <Input
+                id="pr-key"
+                required
+                readOnly={base !== null}
+                maxLength={10}
+                pattern={PROJECT_KEY_PATTERN}
+                title={base ? undefined : "2 to 10 letters or numbers, starting with a letter"}
+                aria-describedby="pr-key-hint"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="WR"
+                value={key}
+                onChange={(e) => {
+                  setKeyEdited(true);
+                  setKey(e.target.value.toUpperCase().trim());
+                }}
+                className="font-mono"
+              />
+            </Field>
+
+            <Field id="pr-description" label="Description (optional)">
+              <Textarea
+                id="pr-description"
+                rows={3}
+                maxLength={2000}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </Field>
+
+            <div className="grid gap-5 sm:grid-cols-2">
+              <Field id="pr-start" label="Start date" hint="The earliest day work can begin.">
+                <Input
+                  id="pr-start"
+                  type="date"
+                  required
+                  max={MAX_DATE}
+                  aria-describedby="pr-start-hint"
+                  value={start}
+                  onChange={(e) => setStart(e.target.value)}
+                />
+              </Field>
+              <Field id="pr-target" label="Target end date" hint="Your goal. It doesn't limit task dates.">
+                <Input
+                  id="pr-target"
+                  type="date"
+                  required
+                  max={MAX_DATE}
+                  aria-describedby="pr-target-hint"
+                  value={target}
+                  onChange={(e) => setTarget(e.target.value)}
+                />
+              </Field>
+            </div>
+          </fieldset>
+
+          {preview && (
+            <SchedulePreview
+              preview={preview}
+              onSave={() => {
+                setPreview(null);
+                save(preview);
               }}
-              className="font-mono"
+              onDiscard={() => {
+                // The values stay, so they can be changed and checked again.
+                setPreview(null);
+                setNotice("Nothing was saved.");
+              }}
             />
-          </Field>
-
-          <Field id="pr-description" label="Description (optional)">
-            <Textarea
-              id="pr-description"
-              rows={3}
-              maxLength={2000}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-          </Field>
-
-          <div className="grid gap-5 sm:grid-cols-2">
-            <Field id="pr-start" label="Start date" hint="The earliest day work can begin.">
-              <Input
-                id="pr-start"
-                type="date"
-                required
-                max={MAX_DATE}
-                aria-describedby="pr-start-hint"
-                value={start}
-                onChange={(e) => setStart(e.target.value)}
-              />
-            </Field>
-            <Field id="pr-target" label="Target end date" hint="Your goal. It doesn't limit task dates.">
-              <Input
-                id="pr-target"
-                type="date"
-                required
-                max={MAX_DATE}
-                aria-describedby="pr-target-hint"
-                value={target}
-                onChange={(e) => setTarget(e.target.value)}
-              />
-            </Field>
-          </div>
+          )}
 
           {error && (
             <div ref={errorBox} className="grid scroll-my-4 gap-3">
@@ -263,9 +314,9 @@ export function ProjectFormDialog({
             <Button type="button" variant="outline" disabled={pending !== null} onClick={() => changeOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={pending !== null || unchanged}>
+            <Button type="submit" disabled={pending !== null || unchanged || preview !== null}>
               {base
-                ? pending === "saving" ? "Saving…" : "Save changes"
+                ? pending === "saving" ? "Saving…" : pending === "checking" ? "Checking the plan…" : "Save changes"
                 : pending === "saving" ? "Creating project…" : "Create project"}
             </Button>
           </DialogFooter>

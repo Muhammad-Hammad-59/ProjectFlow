@@ -3,6 +3,7 @@
 import { CornerDownRight } from "lucide-react";
 
 import { Avatar } from "@/components/ui/avatar-stack";
+import { CriticalLabel, MilestoneIcon, ScheduleDay } from "@/components/task-schedule";
 import { PriorityBadge } from "@/components/ui/badge";
 import type { Task } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
@@ -19,7 +20,8 @@ export const GLOW_CLASS: Record<CardGlow, string> = {
 };
 
 /**
- * One task: key, priority, title, its parent if it's a subtask, owner, progress and estimate.
+ * One task: key, priority, title, its parent if it's a subtask, owner, progress, estimate, end
+ * date and critical mark.
  * Selecting the title calls `onOpen`. `handle` is the drag handle, for people who can move it.
  */
 export function TaskCard({
@@ -42,10 +44,14 @@ export function TaskCard({
     <article className={cn("flex flex-col gap-2.5 rounded-2xl bg-card p-3.5 shadow-card", className)}>
       <div className="flex items-center gap-2">
         {handle}
-        <span className="font-mono text-xs text-muted-foreground">{task.key}</span>
+        <span className={cn("font-mono text-xs text-muted-foreground", task.is_critical && "text-critical")}>
+          {task.key}
+        </span>
+        {task.is_critical && <CriticalLabel />}
         <PriorityBadge priority={task.priority} className="ml-auto" />
       </div>
-      <h3 className="text-sm leading-snug font-semibold">
+      <h3 className="flex items-start gap-1.5 text-sm leading-snug font-semibold">
+        {task.kind === "milestone" && <MilestoneIcon className="mt-0.5 text-muted-foreground" />}
         {onOpen ? (
           <button
             type="button"
@@ -84,7 +90,17 @@ export function TaskCard({
             <span className="sr-only"> subtasks done</span>
           </span>
         )}
-        {estimate && <span className="ml-auto tabular-nums">{estimate}</span>}
+        {(estimate || task.scheduled_end) && (
+          <span className="ml-auto flex items-center gap-2 tabular-nums">
+            {estimate && <span>{estimate}</span>}
+            {task.scheduled_end && (
+              <span>
+                <span className="sr-only">{task.kind === "milestone" ? "On " : "Ends "}</span>
+                <ScheduleDay iso={task.scheduled_end} />
+              </span>
+            )}
+          </span>
+        )}
       </div>
     </article>
   );

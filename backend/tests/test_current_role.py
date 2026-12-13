@@ -15,6 +15,7 @@ from app.db.models import (
     ActivityLog,
     Comment,
     CommentMention,
+    Dependency,
     Holiday,
     Invitation,
     Membership,
@@ -28,6 +29,7 @@ from app.db.session import SessionLocal
 from app.projects import service as projects
 from app.projects.deps import get_managed_project
 from app.projects.schemas import ProjectCreate, ProjectUpdate
+from app.tasks import links
 from app.tasks import service as tasks
 from app.tasks.schemas import TaskCreate, TaskMove, TaskUpdate
 from app.team import service as team_service
@@ -77,7 +79,9 @@ class World:
     archived: str
     invite: str
     holiday: str
-    task: str
+    task: str  # waits for `first`
+    first: str
+    spare: str  # no links
     comment: str  # by `helper`, on `task`
 
 
@@ -94,21 +98,25 @@ def world(client, person, team):
             add_person(ws_id, project_id, p[name])
     for name in ("worker", "helper"):
         add_person(ws_id, active, p[name], "member")
-    add_task(ws_id, active, p["worker"])
+    first = add_task(ws_id, active, p["worker"])
     task = add_task(ws_id, active, None)
+    spare = add_task(ws_id, active, None)
+    r = client.post(f"{tasks_url(ws_id, active, task)}/links", json={"predecessor_id": first},
+                    headers=p["admin"].headers)
+    assert r.status_code == 201, r.text
     set_archived(archived)
     pending = invite(client, ws_id, p["admin"], EMAIL, "viewer").json()["id"]
     holiday = client.post(f"/api/workspaces/{ws_id}/holidays", json={"date": "2026-12-25", "name": "Christmas"},
                           headers=p["admin"].headers).json()["id"]
     comment = make_comment(client, ws_id, active, task, p["helper"])["id"]
-    return World(ws_id, p, active, archived, pending, holiday, task, comment)
+    return World(ws_id, p, active, archived, pending, holiday, task, first, spare, comment)
 
 
 # ---------- every write ----------
 
 PROJECT_WRITES = ["edit project", "archive project", "restore project"]
 PEOPLE_WRITES = ["set person", "remove person"]
-TASK_WRITES = ["create task", "edit task", "move task", "delete task"]
+TASK_WRITES = ["create task", "edit task", "move task", "delete task", "add link", "remove link"]
 COMMENT_WRITES = ["create comment", "edit comment", "delete comment"]
 INVITE_WRITES = ["create invite", "renew invite", "revoke invite"]
 OTHER_WRITES = ["create project", "change role", "remove member", "edit settings", "add holiday", "delete holiday"]
@@ -139,6 +147,8 @@ def send(client, w: World, write, by: Person, invite_role="member"):
         "edit task": ("PATCH", tasks_url(w.ws_id, w.project, w.task), {"version": 1, "title": "Changed"}),
         "move task": ("POST", f"{tasks_url(w.ws_id, w.project, w.task)}/move", {"version": 1, "status": "done"}),
         "delete task": ("DELETE", tasks_url(w.ws_id, w.project, w.task), None),
+        "add link": ("POST", f"{tasks_url(w.ws_id, w.project, w.spare)}/links", {"predecessor_id": w.task}),
+        "remove link": ("DELETE", f"{tasks_url(w.ws_id, w.project, w.task)}/links/{w.first}", None),
         "create comment": ("POST", comments_url(w.ws_id, w.project, w.task), {"body": "New"}),
         "edit comment": ("PATCH", comments_url(w.ws_id, w.project, w.task, w.comment), {"body": "Changed"}),
         "delete comment": ("DELETE", comments_url(w.ws_id, w.project, w.task, w.comment), None),
@@ -184,6 +194,10 @@ def run_in(db, w: World, write, by: Person):
             tasks.move_task(db, actor, caller, project_id, uuid.UUID(w.task), TaskMove(version=1, status="done"))
         case "delete task":
             tasks.delete_task(db, actor, caller, project_id, uuid.UUID(w.task))
+        case "add link":
+            links.add_link(db, actor, caller, project_id, uuid.UUID(w.spare), uuid.UUID(w.task))
+        case "remove link":
+            links.remove_link(db, actor, caller, project_id, uuid.UUID(w.task), uuid.UUID(w.first))
         case "create comment":
             comments.create_comment(db, actor, caller, project_id, uuid.UUID(w.task), CommentCreate(body="New"))
         case "edit comment":
@@ -229,8 +243,10 @@ def saved_except(ws_id, p: Person):
             if model in (Membership, ProjectMember):
                 query = query.where(table.c.user_id != uuid.UUID(p.id))
             rows += [(table.name, repr(tuple(row))) for row in db.execute(query)]
-        # Comments and their mentions have no workspace_id, so find them through their task.
+        # Links, comments and their mentions have no workspace_id, so find them through a task.
         in_workspace = Task.workspace_id == uuid.UUID(ws_id)
+        links_query = select(Dependency.__table__).join(Task, Task.id == Dependency.successor_id).where(in_workspace)
+        rows += [("dependencies", repr(tuple(row))) for row in db.execute(links_query)]
         for query in (select(Comment.__table__).join(Task, Task.id == Comment.task_id).where(in_workspace),
                       select(CommentMention.__table__).join(Comment, Comment.id == CommentMention.comment_id)
                       .join(Task, Task.id == Comment.task_id).where(in_workspace)):
@@ -391,7 +407,8 @@ def test_admin_becomes_a_manager_while_waiting_for_a_project(client, world, writ
     before = saved_except(world.ws_id, admin)
     r = overlap(lambda db: lock_target(db, world, write), lambda: send(client, world, write, admin), become_manager)
     if assigned:
-        assert r.status_code == {"remove person": 204, "create task": 201, "delete task": 204}.get(write, 200), r.text
+        codes = {"remove person": 204, "create task": 201, "delete task": 204, "add link": 201, "remove link": 204}
+        assert r.status_code == codes.get(write, 200), r.text
         assert saved_except(world.ws_id, admin) != before
     else:
         assert r.status_code == 404 and r.json()["detail"] == "Project not found"

@@ -8,6 +8,7 @@ import Link from "next/link";
 import { use, useLayoutEffect, useRef, useState } from "react";
 
 import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
+import { LateWarning } from "@/components/late-warning";
 import { LoadError } from "@/components/load-error";
 import { PageHeader } from "@/components/page-header";
 import { ProjectFormDialog } from "@/components/project-form-dialog";
@@ -157,6 +158,7 @@ function ProjectFrame({ urlId, children }: { urlId: string; children: React.Reac
         tabs={<ProjectViewTabs urlId={urlId} />}
       />
       {project.archived_at !== null && <ArchivedNotice />}
+      <LateWarning project={project} />
       {failure && (
         <LoadError
           title="Couldn't update this page"
@@ -173,8 +175,9 @@ function ProjectFrame({ urlId, children }: { urlId: string; children: React.Reac
         onOpenChange={(open) => setEdit((e) => ({ ...e, open }))}
         workspaceId={ws.id}
         edit={{ project, loadLatest }}
-        onSaved={(saved) => {
+        onSaved={(saved, stayOpen) => {
           setProject(saved);
+          if (stayOpen) return; // it says the plan changed while the user was deciding
           // Only close the dialog that was saved. The user may have left while it was
           // saving, then come back and opened a new one.
           setEdit((e) => (e.key === edit.key ? { ...e, open: false } : e));

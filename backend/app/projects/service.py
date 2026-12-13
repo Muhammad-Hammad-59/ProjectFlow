@@ -2,7 +2,8 @@
 
 app/projects/access.py decides who can see or change a project, and does the locking.
 Edit, archive and restore need a project that is already locked: see `ManagedProject`.
-Tasks will use this file, so never import app/tasks or app/team here.
+Tasks will use this file, so never import app/tasks or app/team here. A new start date and
+restoring a project recalculate its dates with app/scheduling.
 """
 import uuid
 from collections import defaultdict
@@ -26,6 +27,8 @@ from app.projects.schemas import (
     ProjectRole,
     ProjectUpdate,
 )
+from app.scheduling.schemas import PreviewOut, StartPreviewIn
+from app.scheduling.service import late_by_days, load_calendar, lock_schedule, preview, recalculate
 from app.workspaces.deps import require_admin
 from app.workspaces.service import lock_caller, target_or_404
 
@@ -68,6 +71,10 @@ def to_out_list(db: Session, caller: Membership, projects: Sequence[Project]) ->
                ProjectMember.project_id.in_([p.id for p in projects]))
         .order_by(User.full_name, User.id)
     )
+    # Only late projects need the calendar, and every project here is in the caller's workspace.
+    cal = None
+    if any(p.projected_end_date and p.projected_end_date > p.target_end_date for p in projects):
+        cal = load_calendar(db, caller.workspace_id)
     people: dict[uuid.UUID, list[ProjectPersonOut]] = defaultdict(list)
     saved: dict[uuid.UUID, str] = {}  # the caller's saved role in each project
     for project_id, project_role, workspace_role, user_id, full_name in rows:
@@ -85,6 +92,7 @@ def to_out_list(db: Session, caller: Membership, projects: Sequence[Project]) ->
         out.append(ProjectOut(
             id=p.id, key=p.key, name=p.name, description=p.description, start_date=p.start_date,
             target_end_date=p.target_end_date, projected_end_date=p.projected_end_date,
+            late_by_days=late_by_days(p.projected_end_date, p.target_end_date, cal) if cal else None,
             archived_at=p.archived_at, version=p.version, people=people[p.id],
             my_role=my_role, can_manage=my_role in MANAGE_PROJECT.roles,
         ))
@@ -101,11 +109,14 @@ def to_out(db: Session, caller: Membership, project: Project) -> ProjectOut:
 
 # ---------- changes ----------
 
-def _save_and_log(db: Session, actor: User, project: Project, action: str, changes: dict[str, Any]) -> None:
+def _save_and_log(
+    db: Session, actor: User, project: Project, action: str, changes: dict[str, Any],
+    request_id: uuid.UUID | None = None,
+) -> None:
     """Save the project's changes and log them in the same transaction."""
     flush_or_conflict(db, PROJECT_CONFLICTS)
     log_activity(db, project.workspace_id, actor, "project", project.id, action, changes,
-                 project_id=project.id)
+                 project_id=project.id, request_id=request_id)
     db.flush()
 
 
@@ -135,10 +146,28 @@ def update_project(db: Session, actor: User, project: Project, data: ProjectUpda
     values = data.model_dump(exclude={"version"}, exclude_unset=True, exclude_none=True)
     if "description" in values:
         values["description"] = values["description"] or None  # "" clears it
+    moves_dates = values.get("start_date", project.start_date) != project.start_date
+    if moves_dates:
+        lock_schedule(db, [project])  # before changing anything: queries would save it too early
     changes = apply_changes(project, values)
     if changes:
-        _save_and_log(db, actor, project, "updated", changes)
-        # TODO(scheduling): recalculate this project's dates here if start_date changed.
+        # A new target date only changes the late warning, which is worked out when read.
+        request_id = uuid.uuid4() if moves_dates else None
+        _save_and_log(db, actor, project, "updated", changes, request_id)
+        if moves_dates:
+            recalculate(db, actor, project, request_id=request_id)
+
+
+def preview_start(db: Session, caller: Membership, project_id: uuid.UUID, data: StartPreviewIn) -> PreviewOut:
+    """What a new start date would move, without saving. The same role check and rules as the
+    edit, but no locks: the save checks and calculates again."""
+    project = access.get_project(db, caller, project_id)
+    access.check_role(db, caller, project, MANAGE_PROJECT)
+    require_active(project)
+    target = data.target_end_date or project.target_end_date
+    if target < data.start_date:
+        raise HTTPException(status.HTTP_409_CONFLICT, PROJECT_CONFLICTS["projects_dates_order"])
+    return preview(db, project, start=data.start_date, target=target)
 
 
 def archive_project(db: Session, actor: User, project: Project) -> None:
@@ -151,9 +180,12 @@ def archive_project(db: Session, actor: User, project: Project) -> None:
 def restore_project(db: Session, actor: User, project: Project) -> None:
     """Does nothing if it's already active."""
     if project.archived_at is not None:
-        _save_and_log(db, actor, project, "unarchived", apply_changes(project, {"archived_at": None}))
-        # TODO(scheduling): recalculate this project's dates here. The calendar may have
-        # changed while it was archived.
+        # Calendar changes skip archived projects, so its dates may be out of date.
+        lock_schedule(db, [project])
+        request_id = uuid.uuid4()
+        _save_and_log(db, actor, project, "unarchived", apply_changes(project, {"archived_at": None}),
+                      request_id)
+        recalculate(db, actor, project, request_id=request_id)
 
 
 # ---------- people ----------

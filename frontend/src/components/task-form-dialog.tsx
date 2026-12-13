@@ -72,7 +72,7 @@ export function TaskFormDialog({
       setError("Enter a title.");
       return;
     }
-    if (parseEstimate(values.estimate) === null) {
+    if (values.kind === "task" && parseEstimate(values.estimate) === null) {
       setError("Enter an estimate from 0 to 9999, with up to 2 decimal places.");
       return;
     }

@@ -87,6 +87,17 @@ def get_project(db: Session, caller: Membership, project_id: uuid.UUID) -> Proje
     return project
 
 
+def check_role(db: Session, caller: Membership, project: Project, allowed: Allowed) -> str:
+    """For reads only some roles may make, such as previews: the same check as the matching
+    write, without its locks. Load the project with `get_project()` first. 403 if not allowed."""
+    role = effective_role(caller.role, saved_role(db, project.id, caller.user_id))
+    if role is None:
+        raise not_found()
+    if role not in allowed.roles:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, allowed.refusal)
+    return role
+
+
 # ---------- locking ----------
 
 @dataclass(frozen=True)

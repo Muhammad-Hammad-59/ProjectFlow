@@ -24,6 +24,8 @@ export interface Project {
   target_end_date: string;
   /** Null until the project is scheduled. */
   projected_end_date: string | null;
+  /** Working days the projected end is after the target; null unless it's late. */
+  late_by_days: number | null;
   archived_at: string | null;
   version: number;
   /** Without admins, who have full access to every project. */

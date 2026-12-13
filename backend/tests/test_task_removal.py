@@ -19,6 +19,7 @@ from tests.api_fixtures import (
     make_task,
     make_workspace,
     overlap,
+    project_version,
     race,
     remove_person,
     saved_project,
@@ -58,7 +59,7 @@ def test_deleting_a_parent_deletes_and_logs_its_family(client, team, project):
     subs = [make_task(client, ws_id, project, admin, title=f"Sub {i}", parent_id=parent)["id"] for i in (1, 2)]
     old = add_task(ws_id, project, None, parent_id=parent, deleted=True)
     other = make_task(client, ws_id, project, admin, title="Other")
-    old_row, project_row = task_row(old), saved_project(project)[0]
+    old_row = task_row(old)
 
     assert remove(client, ws_id, project, p["manager"], parent).status_code == 204
     assert list_tasks(client, ws_id, project, p["viewer"]) == [other]
@@ -66,7 +67,7 @@ def test_deleting_a_parent_deletes_and_logs_its_family(client, team, project):
         r = client.get(tasks_url(ws_id, project, task_id), headers=admin.headers)
         assert r.status_code == 404 and r.json()["detail"] == "Task not found"
     assert task_row(old).deleted_at == old_row.deleted_at
-    assert saved_project(project)[0] == project_row  # its version didn't change
+    assert project_version(project) == 1  # recalculating its dates doesn't change it
 
     logs = [log for log in task_logs(project) if log.action == "deleted"]
     assert sorted((str(log.task_id), log.changes["title"]) for log in logs) == sorted(
@@ -141,9 +142,10 @@ def make_subtask(client, ws_id, project_id, by: Person, parent):
 # Losing access unassigns tasks without locking the project. Both sides must lock tasks in id
 # order. A family's subtasks S1 < S2 < S3 belong to the person and S2 is held, so each request
 # locks some tasks and then waits. With a different order they would deadlock, and PostgreSQL
-# would cancel one of them.
+# would cancel one of them. Deleting and changing an estimate lock every task in the project
+# (`lock_schedule()`), because they recalculate dates, so they must use the same order too.
 
-WRITES = ["close all and finish", "delete family", "reassign parent"]
+WRITES = ["close all and finish", "delete family", "reassign parent", "change estimate", "add link"]
 CHANGES = ["workspace viewer", "leaves", "removed from project", "admin demoted"]
 # What reassigning the parent to them returns once they've lost access.
 REFUSED_OWNER = {"workspace viewer": (409, "Viewers can't own tasks."), "leaves": (404, "Member not found"),
@@ -171,6 +173,10 @@ def test_losing_access_while_tasks_change(client, person, team, two_admins, proj
             url, json={"version": 1, "status": "done", "close_subtasks": True}, headers=a.headers),
         "delete family": lambda: client.delete(url, headers=a.headers),
         "reassign parent": lambda: client.patch(url, json={"version": 1, "owner_id": owner.id}, headers=a.headers),
+        "change estimate": lambda: client.patch(tasks_url(ws_id, project, s3), json={"version": 1, "estimate": 3},
+                                                headers=a.headers),
+        "add link": lambda: client.post(f"{tasks_url(ws_id, project, s3)}/links", json={"predecessor_id": s1},
+                                        headers=a.headers),
     }[write]
     send_change = {
         "workspace viewer": lambda: change_member(client, ws_id, b, owner, "viewer"),
@@ -189,8 +195,11 @@ def test_losing_access_while_tasks_change(client, person, team, two_admins, proj
     r = responses["write"]
     if write == "reassign parent" and sent_first == "change":
         assert (r.status_code, r.json()["detail"]) == REFUSED_OWNER[change]
+    elif write == "change estimate" and sent_first == "change":
+        # Unassigning S3 changed its version. The edit still locked every task, in id order, first.
+        assert (r.status_code, r.json()["detail"]) == (409, "Someone else changed this task. Reload and try again.")
     else:
-        assert r.status_code == (204 if write == "delete family" else 200), r.text
+        assert r.status_code == {"delete family": 204, "add link": 201}.get(write, 200), r.text
 
     with SessionLocal() as db:
         owned = db.scalars(select(Task.id).where(Task.project_id == uuid.UUID(project),
@@ -198,3 +207,5 @@ def test_losing_access_while_tasks_change(client, person, team, two_admins, proj
         assert list(owned) == []
     if write == "close all and finish":
         assert {task_row(t).status for t in (parent, s1, s2, s3)} == {"done"}
+    if write == "change estimate" and sent_first == "write":  # S3 takes 3 days, so its parent does too
+        assert (task_row(s3).estimate, task_row(parent).scheduled_end) == (3, task_row(s3).scheduled_end)

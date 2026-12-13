@@ -20,6 +20,8 @@ ProjectName = Annotated[
 ]
 ProjectRole = Literal["manager", "member", "viewer"]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000, pattern=NO_NUL)]
+# Keeps the scheduling engine's calendar far from the last date Python can show.
+ProjectDate = Annotated[dt.date, Field(ge=dt.date(2000, 1, 1), le=dt.date(2100, 12, 31))]
 
 
 class ProjectCreate(BaseModel):
@@ -28,8 +30,8 @@ class ProjectCreate(BaseModel):
     name: ProjectName
     key: ProjectKey
     description: Description | None = None
-    start_date: dt.date
-    target_end_date: dt.date
+    start_date: ProjectDate
+    target_end_date: ProjectDate
 
 
 class ProjectUpdate(BaseModel):
@@ -44,8 +46,8 @@ class ProjectUpdate(BaseModel):
     version: Annotated[int, Field(ge=1)]
     name: ProjectName | None = None
     description: Description | None = None
-    start_date: dt.date | None = None
-    target_end_date: dt.date | None = None
+    start_date: ProjectDate | None = None
+    target_end_date: ProjectDate | None = None
 
 
 class ProjectPersonUpdate(BaseModel):
@@ -67,7 +69,8 @@ class ProjectOut(BaseModel):
     description: str | None
     start_date: dt.date
     target_end_date: dt.date
-    projected_end_date: dt.date | None  # null until scheduling is built
+    projected_end_date: dt.date | None  # the latest task end; null while no task takes any time
+    late_by_days: int | None  # working days after the target; null unless it ends after it
     archived_at: dt.datetime | None
     version: int
     people: list[ProjectPersonOut]  # without admins, who have full access to every project

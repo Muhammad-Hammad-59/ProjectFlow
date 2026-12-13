@@ -1,4 +1,5 @@
 """Request and response models for tasks."""
+import datetime as dt
 import uuid
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -15,11 +16,13 @@ TaskStatus = Literal["todo", "in_progress", "in_review", "done"]
 Priority = Literal["low", "medium", "high", "urgent"]
 Estimate = Annotated[Decimal, Field(ge=0, le=9999, decimal_places=2)]
 EstimateUnit = Literal["hours", "days"]
+TaskKind = Literal["task", "milestone"]  # a milestone takes no time
 Version = Annotated[int, Field(ge=1)]
 
 
 class TaskCreate(BaseModel):
-    """The new card goes at the end of its status column. An estimate of 0 means there isn't one."""
+    """The new card goes at the end of its status column. An estimate of 0 means there isn't one.
+    A milestone's estimate is always 0."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -31,6 +34,7 @@ class TaskCreate(BaseModel):
     priority: Priority = "medium"
     estimate: Estimate = Decimal(0)
     estimate_unit: EstimateUnit = "days"
+    kind: TaskKind = "task"
 
 
 class TaskUpdate(BaseModel):
@@ -50,6 +54,7 @@ class TaskUpdate(BaseModel):
     priority: Priority | None = None
     estimate: Estimate | None = None
     estimate_unit: EstimateUnit | None = None
+    kind: TaskKind | None = None
     close_subtasks: bool = False  # only used when a parent moves to Done
 
 
@@ -63,6 +68,24 @@ class TaskMove(BaseModel):
     status: TaskStatus
     after_id: uuid.UUID | None = None
     close_subtasks: bool = False  # only used when a parent moves to Done
+
+
+class TaskPreviewIn(BaseModel):
+    """The proposed estimate, unit or kind, as the edit would send them. Null means no change."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    estimate: Estimate | None = None
+    estimate_unit: EstimateUnit | None = None
+    kind: TaskKind | None = None
+
+
+class LinkCreate(BaseModel):
+    """The task in the URL will wait for this one: it can't start until this one is done."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    predecessor_id: uuid.UUID
 
 
 class TaskOwnerOut(BaseModel):
@@ -86,4 +109,12 @@ class TaskOut(BaseModel):
     # Progress is always worked out from the subtasks, never saved.
     subtasks_total: int
     subtasks_done: int
+    kind: TaskKind
+    # Calculated by the engine and saved after every change that affects dates. Null only for
+    # tasks saved before scheduling was built, until their project is recalculated.
+    scheduled_start: dt.date | None
+    scheduled_end: dt.date | None
+    slack_days: int | None  # working days it can slip without moving the project's end
+    is_critical: bool
+    waits_for: list[uuid.UUID]  # the tasks it can't start before, in task number order
     version: int

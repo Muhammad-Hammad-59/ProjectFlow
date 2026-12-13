@@ -1,6 +1,7 @@
 """Membership locks, workspace creation, calendar settings and holidays.
 
 Every change writes an activity_log row in the same transaction; the router commits.
+Changing working days or holidays recalculates every active project in the workspace.
 """
 import uuid
 from collections.abc import Iterable
@@ -11,7 +12,13 @@ from sqlalchemy.orm import Session
 
 from app.db.activity import apply_changes, log_activity
 from app.db.errors import flush_or_conflict
-from app.db.models import Holiday, Membership, User, Workspace
+from app.db.models import Holiday, Membership, Project, User, Workspace
+from app.scheduling.service import (
+    load_calendar,
+    lock_schedule,
+    lock_workspace_projects,
+    recalculate,
+)
 from app.workspaces.deps import require_admin, require_member
 from app.workspaces.schemas import HolidayIn, WorkspaceCreate, WorkspaceOut, WorkspaceUpdate
 
@@ -95,15 +102,46 @@ def create(db: Session, user: User, data: WorkspaceCreate) -> WorkspaceOut:
     return to_out(ws, "admin")
 
 
-def update(db: Session, user: User, ws_id: uuid.UUID, data: WorkspaceUpdate) -> WorkspaceOut:
+# ---------- calendar changes ----------
+
+def _lock_for_calendar(db: Session, user: User, ws_id: uuid.UUID) -> list[Project]:
+    """Every lock a calendar change needs, in the lock order: all the workspace's projects, the
+    caller (who must still be an admin), then every task in the active ones.
+
+    Change the workspace only after this. Someone losing a role locks their tasks and then the
+    workspace (the last-admin trigger), so locking the workspace before the tasks could deadlock.
+    Returns the active projects.
+    """
+    projects = lock_workspace_projects(db, ws_id)
     require_admin(lock_caller(db, ws_id, user.id))
+    active = [p for p in projects if p.archived_at is None]  # archived ones are recalculated on restore
+    lock_schedule(db, active)
+    return active
+
+
+def _recalculate_all(
+    db: Session, user: User, ws_id: uuid.UUID, projects: list[Project], request_id: uuid.UUID,
+) -> None:
+    cal = load_calendar(db, ws_id)  # once, for every project
+    for project in projects:
+        recalculate(db, user, project, request_id=request_id, cal=cal)
+
+
+def update(db: Session, user: User, ws_id: uuid.UUID, data: WorkspaceUpdate) -> WorkspaceOut:
+    values = data.model_dump(exclude_unset=True, exclude_none=True)
+    if "working_days" in values:
+        projects = _lock_for_calendar(db, user, ws_id)
+    else:
+        projects = None
+        require_admin(lock_caller(db, ws_id, user.id))
     ws = db.get(Workspace, ws_id)  # after any wait, so the log has the current values
-    changes = apply_changes(ws, data.model_dump(exclude_unset=True, exclude_none=True))
+    changes = apply_changes(ws, values)
     if changes:
         flush_or_conflict(db, SLUG_TAKEN)
-        log_activity(db, ws.id, user, "workspace", ws.id, "updated", changes)
-        # TODO(scheduling): when projects have calculated dates, recalculate every
-        # project in this workspace here if working_days changed.
+        request_id = uuid.uuid4() if "working_days" in changes else None
+        log_activity(db, ws.id, user, "workspace", ws.id, "updated", changes, request_id=request_id)
+        if request_id:
+            _recalculate_all(db, user, ws_id, projects, request_id)
     return to_out(ws, "admin")
 
 
@@ -114,23 +152,25 @@ def list_holidays(db: Session, ws_id: uuid.UUID) -> list[Holiday]:
 
 
 def add_holiday(db: Session, user: User, ws_id: uuid.UUID, data: HolidayIn) -> Holiday:
-    require_admin(lock_caller(db, ws_id, user.id))
+    projects = _lock_for_calendar(db, user, ws_id)
     holiday = Holiday(workspace_id=ws_id, holiday_date=data.date, name=data.name)
     db.add(holiday)
     flush_or_conflict(db, {"holidays_one_per_day": f"There is already a holiday on {data.date.isoformat()}"})
+    request_id = uuid.uuid4()
     log_activity(db, ws_id, user, "holiday", holiday.id, "created",
-         {"date": data.date.isoformat(), "name": data.name})
-    # TODO(scheduling): recalculate project dates in this workspace.
+         {"date": data.date.isoformat(), "name": data.name}, request_id=request_id)
+    _recalculate_all(db, user, ws_id, projects, request_id)
     return holiday
 
 
 def delete_holiday(db: Session, user: User, ws_id: uuid.UUID, holiday_id: uuid.UUID) -> None:
-    require_admin(lock_caller(db, ws_id, user.id))
+    projects = _lock_for_calendar(db, user, ws_id)
     holiday = db.get(Holiday, holiday_id)
     if holiday is None or holiday.workspace_id != ws_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Holiday not found")
+    request_id = uuid.uuid4()
     log_activity(db, ws_id, user, "holiday", holiday.id, "deleted",
-         {"date": holiday.holiday_date.isoformat(), "name": holiday.name})
+         {"date": holiday.holiday_date.isoformat(), "name": holiday.name}, request_id=request_id)
     db.delete(holiday)
     db.flush()
-    # TODO(scheduling): recalculate project dates in this workspace.
+    _recalculate_all(db, user, ws_id, projects, request_id)

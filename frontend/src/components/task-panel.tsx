@@ -1,6 +1,6 @@
 "use client";
 
-// Task panel: view, edit and delete one task, manage its subtasks, and read and add comments. It
+// Task panel: view, edit and delete one task, manage its subtasks and links, and read and add comments. It
 // slides in from the right, and fills the screen on phones. Viewers, and everyone on archived
 // projects, see plain text.
 
@@ -9,7 +9,10 @@ import { useEffect, useRef, useState } from "react";
 
 import type { ConfirmRequest } from "@/components/confirm-dialog";
 import { InlineConfirm } from "@/components/inline-confirm";
+import { SchedulePreview } from "@/components/schedule-preview";
 import { TaskComments } from "@/components/task-comments";
+import { TaskLinks } from "@/components/task-links";
+import { MilestoneIcon, ScheduleSummary } from "@/components/task-schedule";
 import {
   changedTaskFields,
   parseEstimate,
@@ -26,6 +29,7 @@ import { Select } from "@/components/ui/select";
 import { ApiError, errorMessage } from "@/lib/api";
 import { useWorkspace } from "@/lib/auth";
 import { useProject } from "@/lib/project-context";
+import { needsPreview, planChangedMessage, previewApi, scheduleChanges, type Preview } from "@/lib/scheduling";
 import {
   STATUSES,
   STATUS_LABEL,
@@ -37,6 +41,7 @@ import {
   type TaskStatus,
   type TaskUpdate,
 } from "@/lib/tasks";
+import { cn } from "@/lib/utils";
 
 const SAVE_FIRST = "Save or discard your changes first.";
 
@@ -89,7 +94,7 @@ function PanelBody({
   onDeleted,
 }: Omit<TaskPanelProps, "task"> & { task: Task; canCloseRef: React.RefObject<() => boolean> }) {
   const ws = useWorkspace();
-  const { project } = useProject();
+  const { project, reload: reloadProject } = useProject();
   const editable = canEditTasks(project);
 
   // The version being edited. It follows newer versions only while nothing is unsaved: sending a
@@ -101,6 +106,8 @@ function PanelBody({
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null); // what is saving
   const [ask, setAsk] = useState<ConfirmRequest | null>(null);
+  // What the change would do, shown before saving an estimate or kind change.
+  const [preview, setPreview] = useState<{ result: Preview; changes: Omit<TaskUpdate, "version"> } | null>(null);
   const [newSubtask, setNewSubtask] = useState("");
   const [commentDraft, setCommentDraft] = useState(false); // unsent comment text
 
@@ -109,7 +116,9 @@ function PanelBody({
     .sort((a, b) => a.number - b.number);
   const parent = live.parent_id ? tasks.find((t) => t.id === live.parent_id) : undefined;
   const changes = changedTaskFields(base, values, subtasks.length > 0);
-  const dirty = Object.keys(changes).length > 0 || parseEstimate(values.estimate) === null;
+  // A milestone's estimate field is hidden and never sent, so its text doesn't matter.
+  const badEstimate = values.kind === "task" && parseEstimate(values.estimate) === null;
+  const dirty = Object.keys(changes).length > 0 || badEstimate;
 
   // With nothing unsaved, take the newer values and their version together. Adding or reopening a
   // subtask changes the parent too, and keeping the old version would cause a false conflict.
@@ -157,7 +166,8 @@ function PanelBody({
     }
   }
 
-  async function save(update: Omit<TaskUpdate, "version">, closeSubtasks: boolean) {
+  /** `agreed` is the preview the user said yes to, to say if the plan changed meanwhile. */
+  async function save(update: Omit<TaskUpdate, "version">, closeSubtasks: boolean, agreed?: Preview) {
     setPending("saving");
     setError(null);
     setNotice(null);
@@ -171,6 +181,10 @@ function PanelBody({
       setBase(saved);
       setValues(taskValues(saved));
       onSaved(saved, `${saved.key} was saved.`);
+      // Not awaited: the panel stays closable while this loads.
+      if (agreed) {
+        reloadProject().then((latest) => latest && setNotice(planChangedMessage(agreed, latest.projected_end_date)));
+      }
     } catch (err) {
       await failed(err, `Couldn't save ${base.key}`, true);
     } finally {
@@ -187,10 +201,35 @@ function PanelBody({
       setError({ title: "Enter a title.", body: "" });
       return;
     }
-    if (parseEstimate(values.estimate) === null) {
+    if (badEstimate) {
       setError({ title: "Enter an estimate from 0 to 9999, with up to 2 decimal places.", body: "" });
       return;
     }
+    const schedule = scheduleChanges(changes);
+    if (schedule) checkPlan(changes, schedule);
+    else proceed(changes);
+  }
+
+  /** Asks the server what the change would do, then asks the user only if it matters. */
+  async function checkPlan(update: Omit<TaskUpdate, "version">, schedule: Parameters<typeof previewApi.task>[3]) {
+    setPending("previewing");
+    setError(null);
+    setConflict(false);
+    let result: Preview;
+    try {
+      result = await previewApi.task(ws.id, project.id, base.id, schedule);
+    } catch (err) {
+      await failed(err, `Couldn't save ${base.key}`, true);
+      return;
+    } finally {
+      setPending(null);
+    }
+    if (needsPreview(result, base.id)) setPreview({ result, changes: update });
+    else proceed(update);
+  }
+
+  /** The Done question if needed, then the save. */
+  function proceed(changes: Omit<TaskUpdate, "version">, agreed?: Preview) {
     const open = changes.status === "done" ? openSubtasks(live, tasks) : [];
     if (open.length > 0) {
       setError(null);
@@ -199,11 +238,11 @@ function PanelBody({
         title: `Close ${count} too?`,
         body: `${base.key} can only be Done when all its subtasks are. This saves your changes and marks its open subtasks as Done.`,
         confirmLabel: "Close all and finish",
-        run: () => save(changes, true),
+        run: () => save(changes, true, agreed),
       });
       return;
     }
-    save(changes, false);
+    save(changes, false, agreed);
   }
 
   async function loadLatest() {
@@ -315,8 +354,10 @@ function PanelBody({
 
   // ---- layout ----
 
-  const busy = pending !== null || ask !== null;
+  const busy = pending !== null || ask !== null || preview !== null;
   const subtasksLocked = !editable || dirty || busy;
+  // The server refuses subtasks under a linked task: only tasks without subtasks can be linked.
+  const linked = live.waits_for.length > 0 || tasks.some((t) => t.waits_for.includes(live.id));
 
   return (
     <div className="flex min-h-full flex-col gap-6 p-6">
@@ -333,8 +374,13 @@ function PanelBody({
             Part of {parent.key} · {parent.title}
           </button>
         )}
-        <span className="font-mono text-xs text-muted-foreground">{live.key}</span>
-        <DialogTitle className="wrap-anywhere">{base.title}</DialogTitle>
+        <span className={cn("font-mono text-xs text-muted-foreground", live.is_critical && "text-critical")}>
+          {live.key}
+        </span>
+        <DialogTitle className="flex items-center gap-2 wrap-anywhere">
+          {live.kind === "milestone" && <MilestoneIcon className="text-muted-foreground" />}
+          {base.title}
+        </DialogTitle>
         <DialogDescription className={editable ? "sr-only" : undefined}>
           {editable
             ? "Edit the task, then save."
@@ -342,6 +388,7 @@ function PanelBody({
               ? "This project is archived, so its tasks can't be changed."
               : "You can view this task, but not change it."}
         </DialogDescription>
+        <ScheduleSummary task={live} isParent={subtasks.length > 0} />
       </div>
 
       {editable ? (
@@ -356,10 +403,11 @@ function PanelBody({
             disabled={busy}
             current={base.owner}
             subtaskEstimate={subtasks.length > 0 ? estimateLabel(live, tasks) : undefined}
+            milestoneAllowed={!live.parent_id && subtasks.length === 0}
           />
           <div className="flex flex-wrap gap-2">
             <Button type="submit" disabled={!dirty || busy}>
-              {pending === "saving" ? "Saving…" : "Save changes"}
+              {pending === "saving" ? "Saving…" : pending === "previewing" ? "Checking the plan…" : "Save changes"}
             </Button>
             {dirty && (
               <Button type="button" variant="outline" disabled={busy} onClick={discard}>
@@ -388,9 +436,24 @@ function PanelBody({
           </p>
         )}
         {ask && <InlineConfirm request={ask} onClose={() => setAsk(null)} />}
+        {preview && (
+          <SchedulePreview
+            preview={preview.result}
+            onSave={() => {
+              setPreview(null);
+              proceed(preview.changes, preview.result);
+            }}
+            onDiscard={() => {
+              // The values stay, so they can be changed and checked again.
+              setPreview(null);
+              setNotice("Nothing was saved.");
+            }}
+          />
+        )}
       </div>
 
-      {!live.parent_id && (
+      {/* Milestones can't have subtasks; a saved one shows none. */}
+      {!live.parent_id && live.kind === "task" && (
         <section aria-labelledby="tp-subtasks" className="flex flex-col gap-3 border-t border-border pt-5">
           <h3 id="tp-subtasks" className="flex items-baseline justify-between gap-3 text-[13px] font-medium">
             Subtasks
@@ -454,19 +517,31 @@ function PanelBody({
                 placeholder="Add a subtask"
                 maxLength={200}
                 autoComplete="off"
-                disabled={subtasksLocked}
+                disabled={subtasksLocked || linked}
                 value={newSubtask}
                 onChange={(e) => setNewSubtask(e.target.value)}
                 className="min-w-0 flex-1"
               />
-              <Button type="submit" variant="outline" disabled={subtasksLocked || !newSubtask.trim()}>
+              <Button type="submit" variant="outline" disabled={subtasksLocked || linked || !newSubtask.trim()}>
                 {pending === "new" ? "Adding…" : "Add"}
               </Button>
             </form>
           )}
           {editable && dirty && <p className="text-xs text-muted-foreground">{SAVE_FIRST}</p>}
+          {editable && !dirty && linked && (
+            <p className="text-xs text-muted-foreground">Remove this task&apos;s links before adding subtasks.</p>
+          )}
         </section>
       )}
+
+      <TaskLinks
+        task={live}
+        tasks={tasks}
+        editable={editable}
+        locked={subtasksLocked}
+        note={editable && dirty ? SAVE_FIRST : undefined}
+        change={subtaskChange}
+      />
 
       <TaskComments task={live} onRefused={onRefused} onDraftChange={setCommentDraft} />
 

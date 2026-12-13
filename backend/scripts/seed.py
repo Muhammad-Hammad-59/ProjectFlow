@@ -28,6 +28,7 @@ from app.db.session import SessionLocal
 from app.projects import service as projects_service
 from app.projects.access import MANAGE_PROJECT, lock_project
 from app.projects.schemas import ProjectCreate
+from app.tasks import links as tasks_links
 from app.tasks import service as tasks_service
 from app.tasks.schemas import TaskCreate
 from app.team import service as team_service
@@ -118,13 +119,20 @@ class _Builder:
 
     def task(self, project_id: uuid.UUID, by: str, title: str, *, owner: str | None = None,
              parent: uuid.UUID | None = None, status: str = "todo", priority: str = "medium",
-             estimate: str = "0", unit: str = "days", description: str | None = None) -> uuid.UUID:
+             estimate: str = "0", unit: str = "days", description: str | None = None,
+             kind: str = "task") -> uuid.UUID:
         data = TaskCreate(
             title=title, description=description, parent_id=parent, status=status, priority=priority,
             owner_id=self.users[owner].id if owner else None, estimate=Decimal(estimate), estimate_unit=unit,
+            kind=kind,
         )
         _, task = tasks_service.create_task(self.db, self.users[by], self.caller(by), project_id, data)
         return task.id
+
+    def waits(self, project_id: uuid.UUID, by: str, task: uuid.UUID, *before: uuid.UUID) -> None:
+        """`task` can't start until every task in `before` is done."""
+        for predecessor in before:
+            tasks_links.add_link(self.db, self.users[by], self.caller(by), project_id, task, predecessor)
 
     def archive(self, project_id: uuid.UUID, by: str) -> None:
         locked = lock_project(self.db, self.caller(by), project_id, allowed=MANAGE_PROJECT)
@@ -142,20 +150,28 @@ def seed(db: Session, password: str) -> Seeded:
         b.join(key, role)
     workspaces_service.add_holiday(db, admin, b.ws_id, HolidayIn(date=dt.date(2026, 12, 25), name="Christmas Day"))
 
-    # Priya manages this one; the workspace viewer can only ever be a viewer.
-    web = b.project("WEB", "Website relaunch", dt.date(2026, 12, 7), dt.date(2027, 1, 29),
+    # Priya manages this one; the workspace viewer can only ever be a viewer. Its tasks wait for
+    # each other, and the plan ends Mon 14 Dec, one working day after the target, so the late
+    # warning shows. The critical path is Design, the three subtasks, Test, then Launch.
+    web = b.project("WEB", "Website relaunch", dt.date(2026, 12, 7), dt.date(2026, 12, 11),
                     {"priya": "manager", "omar": "member", "victor": "viewer"})
-    b.task(web, "priya", "Design the new homepage", owner="priya", status="done", priority="high",
-           estimate="3", description="Wireframes and the final design, signed off by marketing.")
+    design = b.task(web, "priya", "Design the new homepage", owner="priya", status="done", priority="high",
+                    estimate="3", description="Wireframes and the final design, signed off by marketing.")
     build = b.task(web, "priya", "Build the homepage", owner="omar", status="in_progress", priority="urgent")
-    b.task(web, "omar", "Header and navigation", owner="omar", parent=build, status="done",
-           estimate="6", unit="hours")
-    b.task(web, "omar", "Hero section", owner="omar", parent=build, status="in_review",
-           priority="high", estimate="8", unit="hours")
-    b.task(web, "omar", "Footer", owner="priya", parent=build, priority="low", estimate="4", unit="hours")
-    b.task(web, "omar", "Write the launch notes", owner="omar", priority="low", estimate="2")
-    b.task(web, "priya", "Test on mobile browsers", owner="priya", estimate="2")
+    header = b.task(web, "omar", "Header and navigation", owner="omar", parent=build, status="done",
+                    estimate="6", unit="hours")
+    hero = b.task(web, "omar", "Hero section", owner="omar", parent=build, status="in_review",
+                  priority="high", estimate="8", unit="hours")
+    footer = b.task(web, "omar", "Footer", owner="priya", parent=build, priority="low", estimate="4", unit="hours")
+    notes = b.task(web, "omar", "Write the launch notes", owner="omar", priority="low", estimate="2")
+    test = b.task(web, "priya", "Test on mobile browsers", owner="priya", estimate="2")
     b.task(web, "priya", "Set up analytics", priority="low", estimate="4", unit="hours")  # nobody owns it
+    launch = b.task(web, "priya", "Launch", priority="high", kind="milestone")
+    # Links join tasks without subtasks, so the build waits through its subtasks, not the parent.
+    for part in (header, hero, footer, notes):
+        b.waits(web, "omar", part, design)
+    b.waits(web, "priya", test, header, hero, footer)
+    b.waits(web, "priya", launch, test, notes)
 
     # Add everything before archiving: an archived project is read-only.
     # A workspace manager runs this one, and Priya is only a member here.

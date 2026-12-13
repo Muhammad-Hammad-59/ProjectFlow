@@ -42,6 +42,10 @@ def schedule(
     for task_id in task_ids:
         start, end = _dates(days, early_start[task_id], duration[task_id])
         slack = late_finish[task_id] - early_finish[task_id]
+        if duration[task_id] == 0 and early_finish[task_id] == 0:
+            # A milestone with no predecessors is at the very start, but it's shown on the first
+            # working day, like a task that ends then. Count its slack from there too.
+            slack = max(slack - 1, 0)
         result[task_id] = TaskSchedule(start=start, end=end, slack=slack, is_critical=slack == 0)
 
     return ScheduleResult(tasks=result, project_end=days[max(finish, 1) - 1])

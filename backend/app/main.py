@@ -13,6 +13,7 @@ from app.auth.router import router as auth_router
 from app.comments.router import router as comments_router
 from app.db.session import get_engine
 from app.projects.router import router as projects_router
+from app.scheduling.router import router as scheduling_router
 from app.tasks.router import router as tasks_router
 from app.team.router import public as invitations_router
 from app.team.router import router as team_router
@@ -26,6 +27,7 @@ app.include_router(invitations_router)
 app.include_router(projects_router)
 app.include_router(tasks_router)
 app.include_router(comments_router)
+app.include_router(scheduling_router)
 
 
 @app.get("/health")

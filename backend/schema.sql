@@ -395,6 +395,8 @@ CREATE INDEX dependencies_project_idx   ON dependencies (project_id);
 -- Backstop for loops. The service checks first and builds a friendly message
 -- with task keys; this trigger guarantees no loop is ever stored, even under
 -- concurrent inserts, because it locks the project row before looking.
+-- FOR NO KEY UPDATE (migration 0005), like lock_project(): FOR UPDATE would also
+-- block the KEY SHARE lock that new activity_log rows take on the project.
 CREATE OR REPLACE FUNCTION prevent_dependency_cycle() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -402,7 +404,7 @@ DECLARE
 BEGIN
     -- serialise link changes per project (READ COMMITTED: the query below
     -- takes a fresh snapshot after the lock, so it sees committed links)
-    PERFORM 1 FROM projects WHERE id = NEW.project_id FOR UPDATE;
+    PERFORM 1 FROM projects WHERE id = NEW.project_id FOR NO KEY UPDATE;
 
     -- can the new successor already reach the new predecessor?
     WITH RECURSIVE reach(task_id, path) AS (

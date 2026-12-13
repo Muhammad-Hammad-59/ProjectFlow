@@ -21,6 +21,7 @@ import {
   type Priority,
   type Task,
   type TaskCreate,
+  type TaskKind,
   type TaskStatus,
   type TaskUpdate,
 } from "@/lib/tasks";
@@ -37,10 +38,20 @@ export interface TaskValues {
   priority: Priority;
   estimate: string;
   estimate_unit: EstimateUnit;
+  kind: TaskKind;
 }
 
 export function emptyTaskValues(status: TaskStatus = "todo"): TaskValues {
-  return { title: "", description: "", owner_id: "", status, priority: "medium", estimate: "", estimate_unit: "days" };
+  return {
+    title: "",
+    description: "",
+    owner_id: "",
+    status,
+    priority: "medium",
+    estimate: "",
+    estimate_unit: "days",
+    kind: "task",
+  };
 }
 
 /** Null if the estimate isn't a number the server accepts. */
@@ -60,6 +71,7 @@ export function taskValues(task: Task): TaskValues {
     priority: task.priority,
     estimate: task.estimate === 0 ? "" : String(task.estimate),
     estimate_unit: task.estimate_unit,
+    kind: task.kind,
   };
 }
 
@@ -75,7 +87,9 @@ export function changedTaskFields(base: Task, values: TaskValues, hasSubtasks: b
   if (values.owner_id !== (base.owner?.user_id ?? "")) changes.owner_id = values.owner_id || null;
   if (values.status !== base.status) changes.status = values.status;
   if (values.priority !== base.priority) changes.priority = values.priority;
-  if (!hasSubtasks) {
+  if (values.kind !== base.kind) changes.kind = values.kind;
+  // A milestone takes no time: the server sets its estimate to 0 whatever is sent.
+  if (!hasSubtasks && values.kind === "task") {
     const estimate = parseEstimate(values.estimate);
     if (estimate !== null && estimate !== base.estimate) changes.estimate = estimate;
     if (values.estimate_unit !== base.estimate_unit) changes.estimate_unit = values.estimate_unit;
@@ -91,8 +105,9 @@ export function toTaskCreate(values: TaskValues): TaskCreate {
     owner_id: values.owner_id || undefined,
     status: values.status,
     priority: values.priority,
-    estimate: parseEstimate(values.estimate) ?? 0,
+    estimate: values.kind === "milestone" ? 0 : (parseEstimate(values.estimate) ?? 0),
     estimate_unit: values.estimate_unit,
+    kind: values.kind,
   };
 }
 
@@ -159,6 +174,7 @@ function useOwnerChoices(): OwnerChoices {
  * Every field of a task. `idPrefix` keeps the ids unique if two forms are on the page.
  * `current` is the owner saved now: shown even if they can't be chosen any more.
  * `subtaskEstimate` replaces the estimate fields for a parent, whose estimate is its subtasks' total.
+ * `milestoneAllowed` is false for subtasks and parents, which the server never lets be milestones.
  */
 export function TaskFields({
   idPrefix,
@@ -167,6 +183,7 @@ export function TaskFields({
   disabled,
   current,
   subtaskEstimate,
+  milestoneAllowed = true,
 }: {
   idPrefix: string;
   values: TaskValues;
@@ -174,6 +191,7 @@ export function TaskFields({
   disabled: boolean;
   current?: { user_id: string; full_name: string } | null;
   subtaskEstimate?: string;
+  milestoneAllowed?: boolean;
 }) {
   const { choices, error, retry } = useOwnerChoices();
   const set = <K extends keyof TaskValues>(key: K, value: TaskValues[K]) => onChange({ ...values, [key]: value });
@@ -272,7 +290,30 @@ export function TaskFields({
         )}
       </Field>
 
-      {subtaskEstimate !== undefined ? (
+      {/* A saved milestone keeps the choice, so it can be turned back into a task. */}
+      {(milestoneAllowed || values.kind === "milestone") && (
+        <Field id={id("kind")} label="Type">
+          <Select
+            id={id("kind")}
+            className="w-full min-w-0"
+            disabled={disabled}
+            value={values.kind}
+            onChange={(e) => set("kind", e.target.value as TaskKind)}
+          >
+            <option value="task">Task</option>
+            <option value="milestone">Milestone (a point in time, such as Launch)</option>
+          </Select>
+        </Field>
+      )}
+
+      {values.kind === "milestone" ? (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[13px] font-medium">Estimate</span>
+          <span className="text-xs text-muted-foreground">
+            None. A milestone takes no time: it lands when the tasks it waits for are done.
+          </span>
+        </div>
+      ) : subtaskEstimate !== undefined ? (
         <div className="flex flex-col gap-1.5">
           <span className="text-[13px] font-medium">Estimate</span>
           <span>{subtaskEstimate}</span>
