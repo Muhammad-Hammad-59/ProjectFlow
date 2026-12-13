@@ -23,14 +23,14 @@ from sqlalchemy.orm import Session
 from app.auth import service as auth_service
 from app.auth.schemas import SignupIn
 from app.config import get_settings
-from app.db.models import Membership, User, Workspace
+from app.db.models import Membership, Task, User, Workspace
 from app.db.session import SessionLocal
 from app.projects import service as projects_service
 from app.projects.access import MANAGE_PROJECT, lock_project
 from app.projects.schemas import ProjectCreate
 from app.tasks import links as tasks_links
 from app.tasks import service as tasks_service
-from app.tasks.schemas import TaskCreate
+from app.tasks.schemas import TaskCreate, TaskUpdate
 from app.team import service as team_service
 from app.team.schemas import InviteIn
 from app.workspaces import service as workspaces_service
@@ -129,6 +129,12 @@ class _Builder:
         _, task = tasks_service.create_task(self.db, self.users[by], self.caller(by), project_id, data)
         return task.id
 
+    def hold(self, project_id: uuid.UUID, by: str, task: uuid.UUID, day: dt.date) -> None:
+        """Give `task` a "don't start before" date, like dragging its timeline bar."""
+        version = self.db.get(Task, task).version
+        tasks_service.update_task(self.db, self.users[by], self.caller(by), project_id, task,
+                                  TaskUpdate(version=version, start_no_earlier_than=day))
+
     def waits(self, project_id: uuid.UUID, by: str, task: uuid.UUID, *before: uuid.UUID) -> None:
         """`task` can't start until every task in `before` is done."""
         for predecessor in before:
@@ -165,13 +171,15 @@ def seed(db: Session, password: str) -> Seeded:
     footer = b.task(web, "omar", "Footer", owner="priya", parent=build, priority="low", estimate="4", unit="hours")
     notes = b.task(web, "omar", "Write the launch notes", owner="omar", priority="low", estimate="2")
     test = b.task(web, "priya", "Test on mobile browsers", owner="priya", estimate="2")
-    b.task(web, "priya", "Set up analytics", priority="low", estimate="4", unit="hours")  # nobody owns it
+    analytics = b.task(web, "priya", "Set up analytics", priority="low", estimate="4", unit="hours")  # nobody owns it
     launch = b.task(web, "priya", "Launch", priority="high", kind="milestone")
     # Links join tasks without subtasks, so the build waits through its subtasks, not the parent.
     for part in (header, hero, footer, notes):
         b.waits(web, "omar", part, design)
     b.waits(web, "priya", test, header, hero, footer)
     b.waits(web, "priya", launch, test, notes)
+    # Inside its slack, so it shows a pin on the timeline without moving the end.
+    b.hold(web, "priya", analytics, dt.date(2026, 12, 10))
 
     # Add everything before archiving: an archived project is read-only.
     # A workspace manager runs this one, and Priya is only a member here.

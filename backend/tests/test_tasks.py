@@ -71,7 +71,7 @@ def test_defaults(client, team, project):
         "estimate_unit": "days", "position": "50000000", "subtasks_total": 0, "subtasks_done": 0, "version": 1,
         # One working day from the project's start (Tue 1 Dec 2026), and alone, so critical.
         "kind": "task", "scheduled_start": "2026-12-01", "scheduled_end": "2026-12-01", "slack_days": 0,
-        "is_critical": True, "waits_for": [],
+        "is_critical": True, "start_no_earlier_than": None, "waits_for": [],
     }
     # It was committed, and a viewer can read it.
     assert list_tasks(client, ws_id, project, p["viewer"]) == [task]

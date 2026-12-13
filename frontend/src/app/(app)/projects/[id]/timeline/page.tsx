@@ -1,7 +1,9 @@
-// Timeline (Gantt) view: bars, dependency arrows, critical path. Placeholder until tasks exist.
+"use client";
 
-import { EmptyState } from "@/components/empty-state";
+// Timeline (Gantt) view: bars on a calendar, dependency arrows and the critical path.
+
+import { Timeline } from "@/components/timeline";
 
 export default function TimelinePage() {
-  return <EmptyState text="No scheduled tasks yet." />;
+  return <Timeline />;
 }

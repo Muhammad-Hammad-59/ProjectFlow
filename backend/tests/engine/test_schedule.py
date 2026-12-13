@@ -157,6 +157,75 @@ def test_milestone_without_predecessors_counts_slack_from_the_day_it_shows():
     assert (result.tasks["start"].slack, result.tasks["start"].is_critical) == (0, True)
 
 
+# --- "Don't start before" dates ------------------------------------------------
+# The worked example again, with one task held back (Plan D: dragging a timeline bar).
+
+
+def worked_example_with(**not_before: date):
+    durations = {"design": 3, "build": 5, "docs": 2, "test": 2}
+    tasks = [Task(id=t, duration=d, not_before=not_before.get(t)) for t, d in durations.items()]
+    links = [link("design", "build"), link("design", "docs"), link("build", "test"), link("docs", "test")]
+    return schedule(tasks, links, project_start=MON, calendar=cal())
+
+
+def test_not_before_later_than_predecessors_holds_the_task_back():
+    t = worked_example_with(docs=date(2026, 11, 9)).tasks
+    assert (t["docs"].start, t["docs"].end) == (date(2026, 11, 9), date(2026, 11, 10))
+    assert t["docs"].slack == 1  # 3 days of slack, 2 used by the date
+    assert t["test"].start == date(2026, 11, 12)  # nothing else moves
+
+
+def test_not_before_earlier_than_predecessors_changes_nothing():
+    t = worked_example_with(docs=date(2026, 11, 3)).tasks
+    assert t["docs"].start == date(2026, 11, 5)  # still right after Design
+
+
+def test_not_before_past_the_slack_moves_the_end_and_the_critical_path():
+    result = worked_example_with(docs=date(2026, 11, 11))
+    t = result.tasks
+    assert (t["docs"].start, t["docs"].end) == (date(2026, 11, 11), date(2026, 11, 12))
+    assert (t["test"].start, t["test"].end) == (date(2026, 11, 13), date(2026, 11, 16))
+    assert result.project_end == date(2026, 11, 16)
+    # The date now drives the end, so the path is Docs → Test. Design and Build can slip 1 day.
+    assert t["docs"].is_critical and t["test"].is_critical
+    assert (t["design"].slack, t["build"].slack) == (1, 1)
+    assert not t["design"].is_critical and not t["build"].is_critical
+
+
+@pytest.mark.parametrize(
+    "not_before, holidays, expected",
+    [
+        (date(2026, 11, 7), (), date(2026, 11, 9)),  # Saturday: the next Monday
+        (date(2026, 11, 9), (date(2026, 11, 9),), date(2026, 11, 10)),  # a holiday: the next day
+        (date(2026, 10, 26), (), MON),  # before the project start: no effect
+    ],
+    ids=["weekend", "holiday", "before-start"],
+)
+def test_not_before_uses_the_first_working_day_on_or_after_it(not_before, holidays, expected):
+    result = schedule([Task(id="a", duration=1, not_before=not_before)], [], MON, cal(*holidays))
+    assert result.tasks["a"].start == expected
+
+
+def test_milestone_not_before_sits_on_that_day_and_its_successor_starts_after():
+    tasks = [
+        Task(id="launch", duration=0, not_before=date(2026, 11, 4)),
+        Task(id="party", duration=1),
+        Task(id="weekend", duration=0, not_before=date(2026, 11, 7)),
+    ]
+    t = schedule(tasks, [link("launch", "party")], MON, cal()).tasks
+    assert (t["launch"].start, t["launch"].end) == (date(2026, 11, 4), date(2026, 11, 4))
+    assert t["party"].start == date(2026, 11, 5)
+    assert t["weekend"].start == date(2026, 11, 9)  # a Saturday moves to Monday
+
+
+def test_milestone_not_before_later_than_its_predecessor():
+    tasks = [Task(id="test", duration=2), Task(id="launch", duration=0, not_before=date(2026, 11, 6))]
+    result = schedule(tasks, [link("test", "launch")], MON, cal())
+    assert result.tasks["launch"].start == date(2026, 11, 6)
+    assert result.project_end == date(2026, 11, 6)
+    assert result.tasks["test"].slack == 3
+
+
 # --- Loops --------------------------------------------------------------------
 
 

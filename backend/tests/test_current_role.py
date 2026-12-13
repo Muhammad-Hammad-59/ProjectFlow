@@ -5,6 +5,7 @@ role after the check, while the request waits, so only the second check can catc
 """
 import uuid
 from dataclasses import dataclass
+from datetime import date
 
 import pytest
 from sqlalchemy import delete, func, select, update
@@ -67,6 +68,7 @@ EMAIL = "new@acme-test.com"
 # workspace role.
 WORKSPACE_ROLES = {"lead": "member", "helper": "member"}
 NEW_HOLIDAY = {"date": "2027-01-01", "name": "New Year"}
+HELD = "2026-12-10"  # "don't start before", after the project start
 
 
 @dataclass
@@ -116,7 +118,7 @@ def world(client, person, team):
 
 PROJECT_WRITES = ["edit project", "archive project", "restore project"]
 PEOPLE_WRITES = ["set person", "remove person"]
-TASK_WRITES = ["create task", "edit task", "move task", "delete task", "add link", "remove link"]
+TASK_WRITES = ["create task", "edit task", "hold task", "move task", "delete task", "add link", "remove link"]
 COMMENT_WRITES = ["create comment", "edit comment", "delete comment"]
 INVITE_WRITES = ["create invite", "renew invite", "revoke invite"]
 OTHER_WRITES = ["create project", "change role", "remove member", "edit settings", "add holiday", "delete holiday"]
@@ -145,6 +147,7 @@ def send(client, w: World, write, by: Person, invite_role="member"):
         "remove person": ("DELETE", person_url(w.ws_id, w.project, p["worker"].id), None),
         "create task": ("POST", tasks_url(w.ws_id, w.project), {"title": "New"}),
         "edit task": ("PATCH", tasks_url(w.ws_id, w.project, w.task), {"version": 1, "title": "Changed"}),
+        "hold task": ("PATCH", tasks_url(w.ws_id, w.project, w.spare), {"version": 1, "start_no_earlier_than": HELD}),
         "move task": ("POST", f"{tasks_url(w.ws_id, w.project, w.task)}/move", {"version": 1, "status": "done"}),
         "delete task": ("DELETE", tasks_url(w.ws_id, w.project, w.task), None),
         "add link": ("POST", f"{tasks_url(w.ws_id, w.project, w.spare)}/links", {"predecessor_id": w.task}),
@@ -190,6 +193,9 @@ def run_in(db, w: World, write, by: Person):
             tasks.create_task(db, actor, caller, project_id, TaskCreate(title="New"))
         case "edit task":
             tasks.update_task(db, actor, caller, project_id, uuid.UUID(w.task), TaskUpdate(version=1, title="Changed"))
+        case "hold task":  # a timeline drag: moves dates, so it locks every task
+            tasks.update_task(db, actor, caller, project_id, uuid.UUID(w.spare),
+                              TaskUpdate(version=1, start_no_earlier_than=date.fromisoformat(HELD)))
         case "move task":
             tasks.move_task(db, actor, caller, project_id, uuid.UUID(w.task), TaskMove(version=1, status="done"))
         case "delete task":

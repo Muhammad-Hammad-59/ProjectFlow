@@ -3,7 +3,7 @@
 Every write starts with `_lock_project()`, then locks any tasks it uses with `_lock_family()`,
 and only then checks rules and makes changes. Lock order: project, memberships in one call,
 then tasks in id order. A write that can move dates (creating, deleting, or changing an
-estimate, unit or kind) locks every task in the project instead (`schedule=True`), then calls
+estimate, unit, kind or "don't start before" date) locks every task in the project instead (`schedule=True`), then calls
 `recalculate()` after its own changes.
 
 A Done parent never has open subtasks. A task's `version` must increase only once per request,
@@ -12,7 +12,7 @@ Never import app/team here.
 """
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -31,11 +31,11 @@ from app.projects.access import (
     saved_role,
 )
 from app.projects.service import require_active
-from app.scheduling.service import lock_schedule, recalculate
+from app.scheduling.service import check_not_before, lock_schedule, recalculate
 from app.tasks.links import has_links, remove_links
 from app.tasks.positions import position_between
 from app.tasks.reading import live_tasks
-from app.tasks.schemas import TaskCreate, TaskMove, TaskUpdate
+from app.tasks.schemas import TaskCreate, TaskMove, TaskPreviewIn, TaskUpdate
 from app.workspaces.service import target_or_404
 
 SUBTASK_DEPTH = "A subtask can't have subtasks."
@@ -44,8 +44,11 @@ TASK_CONFLICTS = {"tasks_subtask_depth": SUBTASK_DEPTH}
 BOARD_CHANGED = "The board changed. Reload and try again."
 MILESTONE_SUBTASK = "A subtask can't be a milestone."
 MILESTONE_PARENT = "A milestone can't have subtasks."
+HELD_PARENT = "Clear this task's start date before adding subtasks."
 # Changing these moves dates, so the request locks the whole project's tasks and recalculates.
-SCHEDULE_FIELDS = frozenset({"estimate", "estimate_unit", "kind"})
+SCHEDULE_FIELDS = frozenset({"estimate", "estimate_unit", "kind", "start_no_earlier_than"})
+# In an edit, null means no change, except for these, where it clears the field.
+CLEARABLE = frozenset({"owner_id", "start_no_earlier_than"})
 
 
 # ---------- locks and rules ----------
@@ -106,9 +109,34 @@ def _subtasks(task: Task, family: dict[uuid.UUID, Task]) -> list[Task]:
     return sorted((t for t in family.values() if t.parent_id == task.id), key=lambda t: (t.position, t.id))
 
 
-def check_schedule_change(task: Task, family: dict[uuid.UUID, Task], values: dict[str, Any]) -> None:
-    """The rules for a new estimate, unit or kind, for the edit and its preview. `values` holds
-    only the fields being changed. A milestone's estimate is always set to 0 in it."""
+def edit_values(data: TaskUpdate | TaskPreviewIn, exclude: set[str] | None = None) -> dict[str, Any]:
+    """The fields an edit or preview changes: those sent, without nulls except in CLEARABLE."""
+    return {field: value for field, value in data.model_dump(exclude=exclude, exclude_unset=True).items()
+            if value is not None or field in CLEARABLE}
+
+
+def _day(d: date) -> str:
+    return f"{d:%a} {d.day} {d:%b %Y}"  # "Mon 18 Jan 2027", as people read it
+
+
+def check_schedule_change(
+    db: Session, project: Project, task: Task, family: dict[uuid.UUID, Task], values: dict[str, Any],
+) -> None:
+    """The rules for a new estimate, unit, kind or start date, for the edit and its preview.
+    `values` holds only the fields being changed. A milestone's estimate is always set to 0 in it.
+    Runs queries, so call it before changing anything."""
+    held = values.get("start_no_earlier_than")
+    if held is not None and held != task.start_no_earlier_than:
+        if _subtasks(task, family):
+            raise HTTPException(status.HTTP_409_CONFLICT, "Tasks with subtasks follow their subtasks.")
+        too_early = check_not_before(db, project, task.id, held)
+        if too_early is not None:
+            name = f"{project.key}-{task.number} {task.title}"
+            when = _day(too_early.earliest)
+            pred = db.get(Task, too_early.waits_for) if too_early.waits_for else None
+            reason = (f"when {project.key}-{pred.number} {pred.title} ends" if pred
+                      else "when the project starts")
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{name} can't start before {when}, {reason}.")
     if values.get("kind", task.kind) == "milestone":
         if task.kind != "milestone" and task.parent_id is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, MILESTONE_SUBTASK)
@@ -253,6 +281,8 @@ def create_task(
             raise HTTPException(status.HTTP_409_CONFLICT, MILESTONE_SUBTASK)
         if has_links(db, parent.id):  # links only join tasks without subtasks
             raise HTTPException(status.HTTP_409_CONFLICT, "Remove this task's links before adding subtasks.")
+        if parent.start_no_earlier_than is not None:  # so is a start date
+            raise HTTPException(status.HTTP_409_CONFLICT, HELD_PARENT)
         if parent.status == "done" and data.status != "done":
             request_id = _set_related_status(db, actor, [parent], "in_progress")
     request_id = request_id or uuid.uuid4()  # also for the rescheduled rows
@@ -278,21 +308,19 @@ def create_task(
 def update_task(
     db: Session, actor: User, caller: Membership, project_id: uuid.UUID, task_id: uuid.UUID, data: TaskUpdate,
 ) -> tuple[Project, Task]:
+    # Null means no change, except that it unassigns the owner and clears the start date.
+    values = edit_values(data, exclude={"version", "status", "close_subtasks"})
     locked = _lock_project(db, caller, project_id, data.owner_id)
     project = locked.project
-    may_move_dates = any(getattr(data, f) is not None for f in SCHEDULE_FIELDS)
+    may_move_dates = not SCHEDULE_FIELDS.isdisjoint(values)
     task, family = _lock_task(db, project, task_id, data.version, schedule=may_move_dates)
 
-    # Null means no change, except for the owner, where it unassigns the task.
-    values = {field: value for field, value in
-              data.model_dump(exclude={"version", "status", "close_subtasks"}, exclude_unset=True).items()
-              if value is not None or field == "owner_id"}
     if "description" in values:
         values["description"] = values["description"] or None  # "" clears it
     # Only a new owner is checked. Otherwise, a task with an old owner couldn't be edited.
     if data.owner_id is not None and data.owner_id != task.owner_id:
         _require_can_own(db, locked, data.owner_id)
-    check_schedule_change(task, family, values)
+    check_schedule_change(db, project, task, family, values)
 
     # Change the status before the other fields. It runs queries, which would save them too early.
     request_id, changes = None, {}

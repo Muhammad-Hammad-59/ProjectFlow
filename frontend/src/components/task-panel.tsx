@@ -35,6 +35,7 @@ import {
   STATUS_LABEL,
   canEditTasks,
   estimateLabel,
+  heldByStartDate,
   openSubtasks,
   tasksApi,
   type Task,
@@ -42,6 +43,7 @@ import {
   type TaskUpdate,
 } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
+import { formatDay } from "@/lib/workspace";
 
 const SAVE_FIRST = "Save or discard your changes first.";
 
@@ -358,6 +360,16 @@ function PanelBody({
   const subtasksLocked = !editable || dirty || busy;
   // The server refuses subtasks under a linked task: only tasks without subtasks can be linked.
   const linked = live.waits_for.length > 0 || tasks.some((t) => t.waits_for.includes(live.id));
+  // So is a task with a "don't start before" date.
+  const held = live.start_no_earlier_than !== null;
+  const startNote = !held || !live.scheduled_start
+    ? undefined
+    : heldByStartDate(live, tasks, project.start_date)
+      ? `Starts ${formatDay(live.scheduled_start)} because of this date.`
+      : live.start_no_earlier_than! <= project.start_date
+        ? "The project doesn't start before this date anyway."
+        : "The tasks it waits for already start it after this date.";
+  const noSubtasks = linked || held;
 
   return (
     <div className="flex min-h-full flex-col gap-6 p-6">
@@ -404,6 +416,8 @@ function PanelBody({
             current={base.owner}
             subtaskEstimate={subtasks.length > 0 ? estimateLabel(live, tasks) : undefined}
             milestoneAllowed={!live.parent_id && subtasks.length === 0}
+            startAllowed={subtasks.length === 0}
+            startNote={startNote}
           />
           <div className="flex flex-wrap gap-2">
             <Button type="submit" disabled={!dirty || busy}>
@@ -517,12 +531,12 @@ function PanelBody({
                 placeholder="Add a subtask"
                 maxLength={200}
                 autoComplete="off"
-                disabled={subtasksLocked || linked}
+                disabled={subtasksLocked || noSubtasks}
                 value={newSubtask}
                 onChange={(e) => setNewSubtask(e.target.value)}
                 className="min-w-0 flex-1"
               />
-              <Button type="submit" variant="outline" disabled={subtasksLocked || linked || !newSubtask.trim()}>
+              <Button type="submit" variant="outline" disabled={subtasksLocked || noSubtasks || !newSubtask.trim()}>
                 {pending === "new" ? "Adding…" : "Add"}
               </Button>
             </form>
@@ -530,6 +544,9 @@ function PanelBody({
           {editable && dirty && <p className="text-xs text-muted-foreground">{SAVE_FIRST}</p>}
           {editable && !dirty && linked && (
             <p className="text-xs text-muted-foreground">Remove this task&apos;s links before adding subtasks.</p>
+          )}
+          {editable && !dirty && !linked && held && (
+            <p className="text-xs text-muted-foreground">Clear this task&apos;s start date before adding subtasks.</p>
           )}
         </section>
       )}
@@ -576,6 +593,7 @@ function ReadOnlyTask({ task, tasks }: { task: Task; tasks: Task[] }) {
       </Detail>
       <Detail label="Owner">{task.owner?.full_name ?? <span className="text-muted-foreground">Unassigned</span>}</Detail>
       <Detail label="Estimate">{estimateLabel(task, tasks)}</Detail>
+      {task.start_no_earlier_than && <Detail label="Don't start before">{formatDay(task.start_no_earlier_than)}</Detail>}
       <div className="sm:col-span-2">
         <Detail label="Description">
           {task.description ? (

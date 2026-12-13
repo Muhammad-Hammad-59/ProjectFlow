@@ -1,4 +1,5 @@
 """The demo seed script: its safety checks, what it creates, and that a failure saves nothing."""
+import datetime as dt
 import uuid
 
 import pytest
@@ -89,6 +90,8 @@ def test_creates_the_demo_and_logs_it(demo):
         assert launch.project_id == web.id and launch.is_critical
         assert db.scalar(select(func.count()).select_from(Dependency).where(Dependency.project_id == web.id)) == 9
         assert web.projected_end_date == launch.scheduled_end > web.target_end_date
+        held = [t for t in tasks if t.start_no_earlier_than]
+        assert [(t.title, t.scheduled_start) for t in held] == [("Set up analytics", dt.date(2026, 12, 10))]
 
         logged = set(db.scalars(select(ActivityLog.entity_id)
                                 .where(ActivityLog.workspace_id == ws.id, ActivityLog.action == "created")))

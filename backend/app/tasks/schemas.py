@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from app.projects.schemas import NO_NUL
+from app.projects.schemas import NO_NUL, ProjectDate
 
 TaskTitle = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=NO_NUL),
@@ -40,8 +40,9 @@ class TaskCreate(BaseModel):
 class TaskUpdate(BaseModel):
     """Send `version` as it was loaded, plus the fields to change.
 
-    Null means no change, except that a null `owner_id` unassigns the task. An empty
-    description clears it. A new status puts the card at the end of that column.
+    Null means no change, except that a null `owner_id` unassigns the task and a null
+    `start_no_earlier_than` clears it. An empty description clears it. A new status puts the
+    card at the end of that column.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -55,6 +56,8 @@ class TaskUpdate(BaseModel):
     estimate: Estimate | None = None
     estimate_unit: EstimateUnit | None = None
     kind: TaskKind | None = None
+    # "Don't start before": set by dragging a timeline bar. Only for tasks without subtasks.
+    start_no_earlier_than: ProjectDate | None = None
     close_subtasks: bool = False  # only used when a parent moves to Done
 
 
@@ -71,13 +74,15 @@ class TaskMove(BaseModel):
 
 
 class TaskPreviewIn(BaseModel):
-    """The proposed estimate, unit or kind, as the edit would send them. Null means no change."""
+    """The proposed estimate, unit, kind or start date, as the edit would send them. Null means
+    no change, except that a null `start_no_earlier_than` previews clearing it."""
 
     model_config = ConfigDict(extra="forbid")
 
     estimate: Estimate | None = None
     estimate_unit: EstimateUnit | None = None
     kind: TaskKind | None = None
+    start_no_earlier_than: ProjectDate | None = None
 
 
 class LinkCreate(BaseModel):
@@ -116,5 +121,6 @@ class TaskOut(BaseModel):
     scheduled_end: dt.date | None
     slack_days: int | None  # working days it can slip without moving the project's end
     is_critical: bool
+    start_no_earlier_than: dt.date | None  # "don't start before", if someone set one
     waits_for: list[uuid.UUID]  # the tasks it can't start before, in task number order
     version: int

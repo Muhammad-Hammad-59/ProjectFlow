@@ -353,6 +353,38 @@ def schedule_logs(project_id):
             .order_by(ActivityLog.id)))
 
 
+@pytest.fixture
+def worked_example(client, team):
+    """The worked example from docs/how-it-works.md: Design 3 days, then Build 5 and Docs 2, then
+    Test 2, starting Mon 2 Nov 2026 and ending on its target, Fri 13 Nov. Returns (project id,
+    {title: task id}). The manager manages it, the member is a member, and the viewer views it."""
+    ws_id, p = team
+    admin = p["admin"]
+    project = make_project(client, ws_id, admin, start_date="2026-11-02", target_end_date="2026-11-13")["id"]
+    add_person(ws_id, project, p["manager"], "manager")
+    add_person(ws_id, project, p["member"], "member")
+    add_person(ws_id, project, p["viewer"], "viewer")
+    ids = {title: make_task(client, ws_id, project, admin, title=title, estimate=days)["id"]
+           for title, days in (("Design", 3), ("Build", 5), ("Docs", 2), ("Test", 2))}
+    for before, after in (("Design", "Build"), ("Design", "Docs"), ("Build", "Test"), ("Docs", "Test")):
+        r = client.post(f"{tasks_url(ws_id, project, ids[after])}/links", json={"predecessor_id": ids[before]},
+                        headers=admin.headers)
+        assert r.status_code == 201
+    return project, ids
+
+
+def preview_task(client, ws_id, project_id, task_id, by: Person, **body):
+    return client.post(f"{tasks_url(ws_id, project_id, task_id)}/preview", json=body, headers=by.headers)
+
+
+def everything(project_id):
+    """The project, its log rows and every task row, to prove a request saved nothing."""
+    with SessionLocal() as db:
+        tasks = [repr(tuple(row)) for row in db.execute(
+            select(Task.__table__).where(Task.project_id == uuid.UUID(project_id)).order_by(Task.id))]
+    return saved_project(project_id), tasks
+
+
 # ---------- comments ----------
 
 def comments_url(ws_id, project_id, task_id, comment_id=None):

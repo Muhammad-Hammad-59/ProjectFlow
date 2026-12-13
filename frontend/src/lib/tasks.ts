@@ -39,6 +39,8 @@ export interface Task {
   scheduled_end: string | null;
   slack_days: number | null; // working days it can slip without moving the project's end
   is_critical: boolean;
+  /** "Don't start before" (YYYY-MM-DD), set by dragging its timeline bar; null if not set. */
+  start_no_earlier_than: string | null;
   waits_for: string[]; // ids of the tasks it can't start before
   version: number;
 }
@@ -69,6 +71,8 @@ export interface TaskUpdate {
   estimate?: number;
   estimate_unit?: EstimateUnit;
   kind?: TaskKind;
+  /** "Don't start before" (YYYY-MM-DD); null clears it. Only for tasks without subtasks. */
+  start_no_earlier_than?: string | null;
   close_subtasks?: boolean;
 }
 
@@ -123,6 +127,20 @@ export function canEditTasks(project: Project): boolean {
 /** A parent can only be Done when these are too. List, Board and the panel ask before closing them. */
 export function openSubtasks(task: Task, tasks: readonly Task[]): Task[] {
   return tasks.filter((t) => t.parent_id === task.id && t.status !== "done");
+}
+
+/**
+ * Whether a saved "don't start before" date is what holds the task back. Only compares dates the
+ * server sent (never works out a date): the date matters when it's after the project start and
+ * every task this one waits for ends before it.
+ */
+export function heldByStartDate(task: Task, tasks: readonly Task[], projectStart: string): boolean {
+  const day = task.start_no_earlier_than;
+  if (!day || !task.scheduled_start || day <= projectStart) return false;
+  return task.waits_for.every((id) => {
+    const end = tasks.find((t) => t.id === id)?.scheduled_end;
+    return !end || end < day;
+  });
 }
 
 // ---- estimates ----

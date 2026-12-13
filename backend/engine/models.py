@@ -10,6 +10,9 @@ TaskId = Hashable
 class Task:
     id: TaskId
     duration: int  # working days; 0 means a milestone
+    # "Don't start before": the task starts on the first working day on or after this date,
+    # unless its predecessors push it later. A milestone sits on that day.
+    not_before: date | None = None
 
 
 @dataclass(frozen=True)

@@ -103,8 +103,8 @@ export function useTaskView() {
   function saved(task: Task | null, message: string) {
     if (task) showTask(task);
     reload();
-    reloadProject();
     setDone(message);
+    return reloadProject(); // so a change that moved dates can compare the new projected end
   }
 
   /** Ask a question. `onClosed` runs however it closes: after the change, or on Cancel. */
@@ -180,6 +180,7 @@ export function useTaskView() {
     reload,
     editable,
     setError,
+    setNotice,
     startChange,
     openPanel,
     openNew,

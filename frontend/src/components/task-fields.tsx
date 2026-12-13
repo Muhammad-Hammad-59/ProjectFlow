@@ -39,6 +39,8 @@ export interface TaskValues {
   estimate: string;
   estimate_unit: EstimateUnit;
   kind: TaskKind;
+  /** "Don't start before" (YYYY-MM-DD), or "" for none. */
+  start_no_earlier_than: string;
 }
 
 export function emptyTaskValues(status: TaskStatus = "todo"): TaskValues {
@@ -51,6 +53,7 @@ export function emptyTaskValues(status: TaskStatus = "todo"): TaskValues {
     estimate: "",
     estimate_unit: "days",
     kind: "task",
+    start_no_earlier_than: "",
   };
 }
 
@@ -72,12 +75,14 @@ export function taskValues(task: Task): TaskValues {
     estimate: task.estimate === 0 ? "" : String(task.estimate),
     estimate_unit: task.estimate_unit,
     kind: task.kind,
+    start_no_earlier_than: task.start_no_earlier_than ?? "",
   };
 }
 
 /**
- * Only the fields that differ from `base`. Empty if nothing changed. A parent's estimate can't
- * change while it has subtasks, so leave it out with `hasSubtasks`. Check `parseEstimate()` first.
+ * Only the fields that differ from `base`. Empty if nothing changed. A parent's estimate and
+ * start date can't change while it has subtasks, so leave them out with `hasSubtasks`. Check
+ * `parseEstimate()` first.
  */
 export function changedTaskFields(base: Task, values: TaskValues, hasSubtasks: boolean): Omit<TaskUpdate, "version"> {
   const changes: Omit<TaskUpdate, "version"> = {};
@@ -93,6 +98,9 @@ export function changedTaskFields(base: Task, values: TaskValues, hasSubtasks: b
     const estimate = parseEstimate(values.estimate);
     if (estimate !== null && estimate !== base.estimate) changes.estimate = estimate;
     if (values.estimate_unit !== base.estimate_unit) changes.estimate_unit = values.estimate_unit;
+  }
+  if (!hasSubtasks && values.start_no_earlier_than !== (base.start_no_earlier_than ?? "")) {
+    changes.start_no_earlier_than = values.start_no_earlier_than || null; // "" clears it
   }
   return changes;
 }
@@ -175,6 +183,8 @@ function useOwnerChoices(): OwnerChoices {
  * `current` is the owner saved now: shown even if they can't be chosen any more.
  * `subtaskEstimate` replaces the estimate fields for a parent, whose estimate is its subtasks' total.
  * `milestoneAllowed` is false for subtasks and parents, which the server never lets be milestones.
+ * `startAllowed` shows "Don't start before", for a saved task without subtasks; `startNote` adds
+ * what the saved date is doing now.
  */
 export function TaskFields({
   idPrefix,
@@ -184,6 +194,8 @@ export function TaskFields({
   current,
   subtaskEstimate,
   milestoneAllowed = true,
+  startAllowed = false,
+  startNote,
 }: {
   idPrefix: string;
   values: TaskValues;
@@ -192,6 +204,8 @@ export function TaskFields({
   current?: { user_id: string; full_name: string } | null;
   subtaskEstimate?: string;
   milestoneAllowed?: boolean;
+  startAllowed?: boolean;
+  startNote?: string;
 }) {
   const { choices, error, retry } = useOwnerChoices();
   const set = <K extends keyof TaskValues>(key: K, value: TaskValues[K]) => onChange({ ...values, [key]: value });
@@ -347,6 +361,33 @@ export function TaskFields({
           </Select>
         </div>
       </Field>
+      )}
+
+      {startAllowed && (
+        <Field
+          id={id("start")}
+          label="Don't start before (optional)"
+          hint={`It starts on this day or later, never before the tasks it waits for. Dragging its timeline bar sets it too.${startNote ? ` ${startNote}` : ""}`}
+        >
+          <div className="flex gap-2">
+            <Input
+              id={id("start")}
+              type="date"
+              min="2000-01-01"
+              max="2100-12-31"
+              aria-describedby={`${id("start")}-hint`}
+              disabled={disabled}
+              value={values.start_no_earlier_than}
+              onChange={(e) => set("start_no_earlier_than", e.target.value)}
+              className="min-w-0 flex-1"
+            />
+            {values.start_no_earlier_than && (
+              <Button type="button" variant="outline" disabled={disabled} onClick={() => set("start_no_earlier_than", "")}>
+                Clear
+              </Button>
+            )}
+          </div>
+        </Field>
       )}
     </>
   );

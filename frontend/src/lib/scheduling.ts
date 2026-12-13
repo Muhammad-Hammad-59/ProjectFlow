@@ -29,11 +29,12 @@ export interface Preview {
   critical_changed: boolean;
 }
 
-/** Only the fields that move dates. Null means no change. */
+/** Only the fields that move dates. Leave a field out for no change; a null start date clears it. */
 export interface TaskPreviewBody {
   estimate?: number;
   estimate_unit?: EstimateUnit;
   kind?: TaskKind;
+  start_no_earlier_than?: string | null;
 }
 
 function projectPath(ws: string, projectId: string): string {
@@ -49,12 +50,13 @@ export const previewApi = {
     api.post<Preview>(`${projectPath(ws, projectId)}/preview`, body),
 };
 
-/** The estimate, unit and kind among `changes`, or null if none of them changes. */
+/** The estimate, unit, kind and start date among `changes`, or null if none of them changes. */
 export function scheduleChanges(changes: TaskPreviewBody): TaskPreviewBody | null {
   const body: TaskPreviewBody = {};
   if (changes.estimate !== undefined) body.estimate = changes.estimate;
   if (changes.estimate_unit !== undefined) body.estimate_unit = changes.estimate_unit;
   if (changes.kind !== undefined) body.kind = changes.kind;
+  if (changes.start_no_earlier_than !== undefined) body.start_no_earlier_than = changes.start_no_earlier_than;
   return Object.keys(body).length > 0 ? body : null;
 }
 

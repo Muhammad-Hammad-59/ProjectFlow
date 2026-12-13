@@ -63,7 +63,8 @@ def to_out_list(db: Session, project: Project, tasks: Sequence[Task]) -> list[Ta
             estimate_unit=t.estimate_unit, position=t.position,
             subtasks_total=total, subtasks_done=done, kind=t.kind,
             scheduled_start=t.scheduled_start, scheduled_end=t.scheduled_end, slack_days=t.slack_days,
-            is_critical=t.is_critical, waits_for=waits_for[t.id], version=t.version,
+            is_critical=t.is_critical, start_no_earlier_than=t.start_no_earlier_than,
+            waits_for=waits_for[t.id], version=t.version,
         ))
     return out
 

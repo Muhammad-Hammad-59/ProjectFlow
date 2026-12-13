@@ -111,21 +111,33 @@ class PlanTask:
     kind: str
     estimate: Decimal
     estimate_unit: str
+    not_before: date | None  # `start_no_earlier_than`; only tasks without subtasks use it
 
     @classmethod
     def of(cls, t: Task) -> "PlanTask":
-        return cls(t.id, t.parent_id, t.number, t.title, t.kind, t.estimate, t.estimate_unit)
+        return cls(t.id, t.parent_id, t.number, t.title, t.kind, t.estimate, t.estimate_unit,
+                   t.start_no_earlier_than)
+
+
+class _Unset:
+    """No change to a field where None has a meaning (None clears the date)."""
+
+
+UNSET = _Unset()
 
 
 @dataclass(frozen=True)
 class TaskChange:
-    """A proposed change to one task's estimate, unit or kind. None means no change. Check it
-    with the same rules as the save first (`check_schedule_change()` in app/tasks/service.py)."""
+    """A proposed change to one task's estimate, unit, kind or "don't start before" date. None
+    means no change, except that a None date clears it; leave the date out (UNSET) to keep it.
+    Check it with the same rules as the save first (`check_schedule_change()` in
+    app/tasks/service.py)."""
 
     task_id: uuid.UUID
     estimate: Decimal | None = None
     estimate_unit: str | None = None
     kind: str | None = None
+    start_no_earlier_than: date | None | _Unset = UNSET
 
 
 @dataclass(frozen=True)
@@ -163,6 +175,8 @@ def plan(
     if change is not None:
         proposed = {f: v for f in ("estimate", "estimate_unit", "kind")
                     if (v := getattr(change, f)) is not None}
+        if not isinstance(change.start_no_earlier_than, _Unset):
+            proposed["not_before"] = change.start_no_earlier_than
         items = [replace(t, **proposed) if t.id == change.task_id else t for t in items]
     tasks = items
     by_id = {t.id: t for t in tasks}
@@ -175,7 +189,8 @@ def plan(
     # Links only join leaves. Anything else is ignored, so a bad row can't break every write.
     edges = [Link(a, b) for a, b in links if a in durations and b in durations]
     try:
-        result = schedule([EngineTask(id=i, duration=d) for i, d in durations.items()], edges,
+        result = schedule([EngineTask(id=i, duration=d, not_before=by_id[i].not_before)
+                           for i, d in durations.items()], edges,
                           start or project.start_date, cal.calendar)
     except CycleError as e:
         raise HTTPException(status.HTTP_409_CONFLICT, _loop_message(project, by_id, e.cycle, loop_from)) from None
@@ -237,7 +252,40 @@ def recalculate(
     db.flush()
 
 
-# ---------- previews ----------
+# ---------- previews and checks ----------
+
+def _load(db: Session, project: Project) -> tuple[list[Task], list[tuple[uuid.UUID, uuid.UUID]], WorkCalendar]:
+    """What `plan()` needs, read without locks: live tasks by number, links and the calendar."""
+    tasks = list(db.scalars(select(Task).where(Task.project_id == project.id, Task.deleted_at.is_(None))
+                            .order_by(Task.number)))
+    links = [tuple(row) for row in db.execute(select(Dependency.predecessor_id, Dependency.successor_id)
+                                              .where(Dependency.project_id == project.id))]
+    return tasks, links, load_calendar(db, project.workspace_id)
+
+
+@dataclass(frozen=True)
+class TooEarly:
+    earliest: date  # the first day the task can start
+    waits_for: uuid.UUID | None  # the predecessor that ends last, or None: the project start decides
+
+
+def check_not_before(db: Session, project: Project, task_id: uuid.UUID, day: date) -> TooEarly | None:
+    """Whether a task can be told not to start before `day`. It can't if there is a working day
+    on or after `day` that is before the earliest day its predecessors (or the project start)
+    allow: the date would ask for an earlier start than the plan can give.
+
+    The earliest day comes from `plan()` with the task's own date removed, so it's the same
+    calculation as the save. A weekend just before that day is fine: it means the same day.
+    """
+    tasks, links, cal = _load(db, project)
+    result = plan(project, tasks, links, cal, change=TaskChange(task_id, start_no_earlier_than=None))
+    earliest = result.tasks[task_id].start
+    if day >= earliest or not cal.calendar.working_days_from(day, 1)[0] < earliest:
+        return None
+    preds = [a for a, b in links if b == task_id and a in result.tasks]
+    latest = max(preds, key=lambda p: result.tasks[p].end, default=None)
+    return TooEarly(earliest, latest)
+
 
 def late_by_days(end: date | None, target: date, cal: WorkCalendar) -> int | None:
     """Working days after the target, or None if it isn't late."""
@@ -255,11 +303,7 @@ def preview(
     Takes no locks, so the project can change before the save. The save runs `plan()` again.
     Check the caller's role and the change's rules first.
     """
-    tasks = list(db.scalars(select(Task).where(Task.project_id == project.id, Task.deleted_at.is_(None))
-                            .order_by(Task.number)))
-    links = [tuple(row) for row in db.execute(select(Dependency.predecessor_id, Dependency.successor_id)
-                                              .where(Dependency.project_id == project.id))]
-    cal = load_calendar(db, project.workspace_id)
+    tasks, links, cal = _load(db, project)
     before = plan(project, tasks, links, cal)
     after = plan(project, tasks, links, cal, start=start, change=change)
     target = target or project.target_end_date
