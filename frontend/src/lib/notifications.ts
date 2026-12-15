@@ -2,6 +2,7 @@
 // sentence and link for each one. The server decides who gets what and what they may see.
 
 import { api } from "@/lib/api";
+import { taskLink } from "@/lib/tasks";
 import { formatShortDay } from "@/lib/workspace";
 
 export type NotificationType =
@@ -116,7 +117,7 @@ export function notificationText(n: NotificationItem): string {
 /** Where opening it goes: a task's panel in the List, the project, or the Team page. */
 export function notificationLink(n: NotificationItem): string {
   if (n.project && n.task) {
-    const list = `/projects/${encodeURIComponent(n.project.id)}/list?task=${encodeURIComponent(n.task.id)}`;
+    const list = taskLink(n.project.id, n.task.id);
     return n.type === "mentioned" ? `${list}&at=comments` : list;
   }
   if (n.project) return `/projects/${encodeURIComponent(n.project.id)}`;

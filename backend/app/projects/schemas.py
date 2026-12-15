@@ -71,6 +71,9 @@ class ProjectOut(BaseModel):
     target_end_date: dt.date
     projected_end_date: dt.date | None  # the latest task end; null while no task takes any time
     late_by_days: int | None  # working days after the target; null unless it ends after it
+    # Today in the workspace's time zone: a task is overdue when it's open and ends before this.
+    # From the server, so the List, Board and dashboard never use the browser's clock.
+    today: dt.date
     archived_at: dt.datetime | None
     version: int
     people: list[ProjectPersonOut]  # without admins, who have full access to every project

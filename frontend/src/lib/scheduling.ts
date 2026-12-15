@@ -73,7 +73,8 @@ export function needsPreview(preview: Preview, editedTaskId?: string): boolean {
   );
 }
 
-function workingDays(n: number): string {
+/** "1 working day", "3 working days". */
+export function workingDays(n: number): string {
   return `${n} working ${n === 1 ? "day" : "days"}`;
 }
 

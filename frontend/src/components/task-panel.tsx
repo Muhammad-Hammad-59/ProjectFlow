@@ -1,8 +1,8 @@
 "use client";
 
-// Task panel: view, edit and delete one task, manage its subtasks and links, and read and add comments. It
-// slides in from the right, and fills the screen on phones. Viewers, and everyone on archived
-// projects, see plain text.
+// Task panel: view, edit and delete one task, manage its subtasks and links, read and add comments,
+// and see its history. It slides in from the right, and fills the screen on phones. Viewers, and
+// everyone on archived projects, see plain text.
 
 import { CornerUpLeft, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -11,6 +11,7 @@ import type { ConfirmRequest } from "@/components/confirm-dialog";
 import { InlineConfirm } from "@/components/inline-confirm";
 import { SchedulePreview } from "@/components/schedule-preview";
 import { TaskComments } from "@/components/task-comments";
+import { TaskHistory } from "@/components/task-history";
 import { TaskLinks } from "@/components/task-links";
 import { MilestoneIcon, ScheduleSummary } from "@/components/task-schedule";
 import {
@@ -575,6 +576,8 @@ function PanelBody({
       />
 
       <TaskComments task={live} onRefused={onRefused} onDraftChange={setCommentDraft} />
+
+      <TaskHistory task={live} />
 
       {editable && (
         <div className="mt-auto border-t border-border pt-5">

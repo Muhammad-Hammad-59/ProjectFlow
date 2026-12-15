@@ -15,8 +15,8 @@ from decimal import Decimal
 from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session, aliased
 
-from app.db.models import Holiday, Membership, Project, ProjectMember, Task, User
-from app.projects.access import effective_role, get_project, visible_projects
+from app.db.models import Holiday, Membership, Project, Task, User
+from app.projects.access import get_project, task_owners, visible_projects
 from app.scheduling.service import daily_hours, load_calendar
 from app.workload.schemas import (
     CellOut,
@@ -27,9 +27,6 @@ from app.workload.schemas import (
     WorkloadQuery,
     WorkloadTaskOut,
 )
-
-OWNER_ROLES = frozenset({"admin", "manager", "member"})  # project roles that can own tasks
-
 
 # ---------- loading ----------
 
@@ -51,14 +48,7 @@ def _counted(project: Project, caller: Membership):
 def _row_people(db: Session, project: Project) -> dict[uuid.UUID, str]:
     """{user id: name}: the project's managers and members, plus anyone owning an open task in
     it (admins have no project roles). Viewers can't own tasks, so they get no row."""
-    people = {}
-    for user_id, name, ws_role, role in db.execute(
-        select(User.id, User.full_name, Membership.role, ProjectMember.role)
-        .join(Membership, (Membership.user_id == User.id) & (Membership.workspace_id == project.workspace_id))
-        .join(ProjectMember, (ProjectMember.user_id == User.id) & (ProjectMember.project_id == project.id))
-    ):
-        if effective_role(ws_role, role) in OWNER_ROLES:
-            people[user_id] = name
+    people = task_owners(db, project)
     owners = select(Task.owner_id).where(
         Task.project_id == project.id, Task.deleted_at.is_(None), Task.status != "done",
         Task.owner_id.is_not(None))

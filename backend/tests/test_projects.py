@@ -43,7 +43,8 @@ def test_admin_creates_project_and_it_is_logged(client, team):
     assert body == {
         "id": str(project_id), "key": "WEB", "name": "Website Redesign", "description": "New look",
         "start_date": "2026-12-01", "target_end_date": "2026-12-31", "projected_end_date": None,
-        "late_by_days": None, "archived_at": None, "version": 1, "people": [], "my_role": "admin", "can_manage": True,
+        "late_by_days": None, "today": body["today"], "archived_at": None, "version": 1, "people": [],
+        "my_role": "admin", "can_manage": True,
     }
     assert get_project(client, ws_id, project_id, p["admin"]) == body  # it was committed
 

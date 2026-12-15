@@ -28,7 +28,14 @@ from app.projects.schemas import (
     ProjectUpdate,
 )
 from app.scheduling.schemas import PreviewOut, StartPreviewIn
-from app.scheduling.service import late_by_days, load_calendar, lock_schedule, preview, recalculate
+from app.scheduling.service import (
+    late_by_days,
+    load_calendar,
+    lock_schedule,
+    preview,
+    recalculate,
+    workspace_today,
+)
 from app.workspaces.deps import require_admin
 from app.workspaces.service import lock_caller, target_or_404
 
@@ -75,6 +82,7 @@ def to_out_list(db: Session, caller: Membership, projects: Sequence[Project]) ->
     cal = None
     if any(p.projected_end_date and p.projected_end_date > p.target_end_date for p in projects):
         cal = load_calendar(db, caller.workspace_id)
+    today = workspace_today(db, caller.workspace_id, datetime.now(UTC))
     people: dict[uuid.UUID, list[ProjectPersonOut]] = defaultdict(list)
     saved: dict[uuid.UUID, str] = {}  # the caller's saved role in each project
     for project_id, project_role, workspace_role, user_id, full_name in rows:
@@ -93,7 +101,7 @@ def to_out_list(db: Session, caller: Membership, projects: Sequence[Project]) ->
             id=p.id, key=p.key, name=p.name, description=p.description, start_date=p.start_date,
             target_end_date=p.target_end_date, projected_end_date=p.projected_end_date,
             late_by_days=late_by_days(p.projected_end_date, p.target_end_date, cal) if cal else None,
-            archived_at=p.archived_at, version=p.version, people=people[p.id],
+            today=today, archived_at=p.archived_at, version=p.version, people=people[p.id],
             my_role=my_role, can_manage=my_role in MANAGE_PROJECT.roles,
         ))
     return out

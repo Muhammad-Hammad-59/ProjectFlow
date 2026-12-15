@@ -12,8 +12,7 @@ may still send one, and its text ("was due ...") stays true.
 """
 import asyncio
 import logging
-from datetime import UTC, date, datetime, timedelta
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
@@ -21,19 +20,9 @@ from sqlalchemy.orm import Session, aliased
 from app.db.models import Dependency, Project, Task, Workspace
 from app.db.session import SessionLocal
 from app.notifications.send import notify
+from app.scheduling.service import local_today
 
 log = logging.getLogger(__name__)
-
-
-def local_today(timezone: str, now: datetime) -> date:
-    """The date in the workspace's time zone. An unknown zone counts as UTC (the default),
-    so one bad value can't stop the check for every workspace."""
-    try:
-        zone = ZoneInfo(timezone)
-    except (ZoneInfoNotFoundError, ValueError):
-        log.warning("Unknown workspace time zone %r; using UTC", timezone)
-        zone = ZoneInfo("UTC")
-    return now.astimezone(zone).date()
 
 
 def check_late(db: Session, now: datetime) -> int:

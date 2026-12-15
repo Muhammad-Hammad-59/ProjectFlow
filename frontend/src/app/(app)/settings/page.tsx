@@ -6,11 +6,13 @@ import { CalendarOff, Lock, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Field, FormAlert } from "@/components/ui/form";
+import { ActivityFeed } from "@/components/activity-feed";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { WorkingDaysPicker } from "@/components/working-days-picker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { activityApi } from "@/lib/activity";
 import { errorMessage } from "@/lib/api";
 import { useAuth, useWorkspace } from "@/lib/auth";
 import { cn } from "@/lib/utils";
@@ -40,6 +42,16 @@ export default function SettingsPage() {
       <div key={ws.id} className="grid max-w-3xl gap-6">
         <GeneralSection ws={ws} canEdit={isAdmin} />
         <HolidaysSection ws={ws} canEdit={isAdmin} />
+        {/* Only admins: invite rows hold emails. The server refuses everyone else too. */}
+        {isAdmin && (
+          <Section title="Workspace history" description="Changes to settings, holidays, roles and invites. Project changes are on each project's Activity tab.">
+            <ActivityFeed
+              load={(before) => activityApi.workspace(ws.id, before)}
+              reloadKey={ws.id}
+              projectKey={null}
+            />
+          </Section>
+        )}
       </div>
     </>
   );

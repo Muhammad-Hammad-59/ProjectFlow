@@ -41,6 +41,7 @@ import {
   STATUSES,
   STATUS_LABEL,
   estimateLabel,
+  isOverdue,
   openSubtasks,
   tasksApi,
   type Task,
@@ -263,6 +264,7 @@ export function TaskBoard() {
       task,
       parentTitle: task.parent_id ? byId.get(task.parent_id)?.title : undefined,
       estimate: estimate === "—" ? undefined : estimate,
+      overdue: isOverdue(task, project.today),
     };
   };
 

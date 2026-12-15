@@ -13,9 +13,11 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.activity.router import router as activity_router
 from app.auth.router import router as auth_router
 from app.comments.router import router as comments_router
 from app.config import get_settings
+from app.dashboard.router import router as dashboard_router
 from app.db.session import get_engine
 from app.notifications.late import run_every
 from app.notifications.router import router as notifications_router
@@ -50,6 +52,8 @@ app.include_router(tasks_router)
 app.include_router(comments_router)
 app.include_router(scheduling_router)
 app.include_router(workload_router)
+app.include_router(dashboard_router)
+app.include_router(activity_router)
 app.include_router(notifications_router)
 
 

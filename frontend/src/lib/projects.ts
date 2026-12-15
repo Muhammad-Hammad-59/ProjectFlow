@@ -26,6 +26,8 @@ export interface Project {
   projected_end_date: string | null;
   /** Working days the projected end is after the target; null unless it's late. */
   late_by_days: number | null;
+  /** Today in the workspace's time zone (YYYY-MM-DD), from the server. Compare end dates with this, never the browser's clock. */
+  today: string;
   archived_at: string | null;
   version: number;
   /** Without admins, who have full access to every project. */

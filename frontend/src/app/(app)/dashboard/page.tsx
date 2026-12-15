@@ -1,13 +1,14 @@
-// Project dashboard: % done, overdue tasks, tasks per person. Placeholder for now.
+// Workspace dashboard: your open tasks, and progress, overdue tasks and the plan of every active
+// project you can see.
 
-import { EmptyPage } from "@/components/empty-state";
+import { PageHeader } from "@/components/page-header";
+import { WorkspaceDashboard } from "@/components/workspace-dashboard";
 
 export default function DashboardPage() {
   return (
-    <EmptyPage
-      title="Dashboard"
-      description="Progress, overdue tasks and tasks per person."
-      emptyText="No project selected."
-    />
+    <>
+      <PageHeader title="Dashboard" description="Your tasks, and how your active projects are doing." />
+      <WorkspaceDashboard />
+    </>
   );
 }

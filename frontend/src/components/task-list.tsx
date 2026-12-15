@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { EmptyState } from "@/components/empty-state";
 import { LoadError } from "@/components/load-error";
-import { CriticalLabel, MilestoneIcon, ScheduleDay, slackLabel } from "@/components/task-schedule";
+import { CriticalLabel, MilestoneIcon, OverdueLabel, ScheduleDay, slackLabel } from "@/components/task-schedule";
 import { closeSubtasksRequest, useTaskView } from "@/components/task-view";
 import { Avatar } from "@/components/ui/avatar-stack";
 import { PriorityBadge, StatusBadge } from "@/components/ui/badge";
@@ -29,6 +29,7 @@ import {
   buildRows,
   estimateLabel,
   hasFilters,
+  isOverdue,
   openSubtasks,
   tasksApi,
   type Priority,
@@ -123,7 +124,7 @@ export function TaskList({ link = null }: { link?: TaskLink | null }) {
 
   // ---- what to show ----
 
-  const rows = tasks ? buildRows(tasks, sort, filters, ws.hours_per_day) : [];
+  const rows = tasks ? buildRows(tasks, sort, filters, ws.hours_per_day, project.today) : [];
   const filtered = hasFilters(filters);
   const owners = [...new Map((tasks ?? []).flatMap((t) => (t.owner ? [[t.owner.user_id, t.owner]] : []))).values()]
     .sort((a, b) => a.full_name.localeCompare(b.full_name));
@@ -244,7 +245,10 @@ export function TaskList({ link = null }: { link?: TaskLink | null }) {
                   <ScheduleDay iso={task.scheduled_start} />
                 </TableCell>
                 <TableCell>
-                  <ScheduleDay iso={task.scheduled_end} />
+                  <span className="flex items-center gap-2">
+                    <ScheduleDay iso={task.scheduled_end} />
+                    {isOverdue(task, project.today) && <OverdueLabel />}
+                  </span>
                 </TableCell>
                 <TableCell className="whitespace-nowrap tabular-nums">
                   {task.is_critical ? <CriticalLabel /> : slackLabel(task)}
@@ -272,7 +276,7 @@ export function TaskList({ link = null }: { link?: TaskLink | null }) {
           <Select
             aria-label="Filter by status"
             value={filters.status}
-            onChange={(e) => setFilters({ ...filters, status: e.target.value as TaskStatus | "" })}
+            onChange={(e) => setFilters({ ...filters, status: e.target.value as TaskFilters["status"] })}
           >
             <option value="">Any status</option>
             {STATUSES.map((s) => (
@@ -280,6 +284,7 @@ export function TaskList({ link = null }: { link?: TaskLink | null }) {
                 {STATUS_LABEL[s]}
               </option>
             ))}
+            <option value="overdue">Overdue</option>
           </Select>
           <Select
             aria-label="Filter by owner"

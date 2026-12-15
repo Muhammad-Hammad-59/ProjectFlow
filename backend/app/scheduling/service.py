@@ -9,6 +9,7 @@ so a recalculation can't make someone's open form out of date.
 Lock order: projects (in id order), memberships, then `lock_schedule()` for tasks, then other
 changes. Tasks, projects and workspaces all use this file, so it imports none of them.
 """
+import logging
 import math
 import uuid
 from collections import defaultdict
@@ -16,6 +17,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException, status
 from sqlalchemy import bindparam, select, update
@@ -38,6 +40,8 @@ from engine import (
 )
 from engine import Task as EngineTask  # the name clashes with the Task model
 
+log = logging.getLogger(__name__)
+
 # ---------- calendar and durations ----------
 
 @dataclass(frozen=True)
@@ -55,6 +59,22 @@ def load_calendar(db: Session, workspace_id: uuid.UUID) -> WorkCalendar:
     # The database stores ISO weekdays (1 = Monday); the engine uses date.weekday() (0 = Monday).
     weekdays = frozenset(day - 1 for day in working_days)
     return WorkCalendar(Calendar(working_weekdays=weekdays, holidays=frozenset(holidays)), hours_per_day)
+
+
+def local_today(timezone: str, now: datetime) -> date:
+    """The date in a workspace's time zone at `now` (an aware datetime). Overdue tasks, the late
+    check and `ProjectOut.today` all use it, so they agree on "today". An unknown zone counts
+    as UTC (the default), so one bad value can't stop the late check for every workspace."""
+    try:
+        zone = ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        log.warning("Unknown workspace time zone %r; using UTC", timezone)
+        zone = ZoneInfo("UTC")
+    return now.astimezone(zone).date()
+
+
+def workspace_today(db: Session, workspace_id: uuid.UUID, now: datetime) -> date:
+    return local_today(db.scalar(select(Workspace.timezone).where(Workspace.id == workspace_id)), now)
 
 
 def duration(task: "Task | PlanTask", hours_per_day: Decimal) -> int:

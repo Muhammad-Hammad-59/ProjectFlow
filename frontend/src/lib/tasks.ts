@@ -114,6 +114,11 @@ export const linksApi = {
     api.delete(`${taskPath(ws, projectId, taskId)}/links/${encodeURIComponent(predecessorId)}`),
 };
 
+/** Opens the task's panel in the List (`?task=`); the List clears the query once it opens. */
+export function taskLink(projectId: string, taskId: string): string {
+  return `/projects/${encodeURIComponent(projectId)}/list?task=${encodeURIComponent(taskId)}`;
+}
+
 // ---- rules ----
 
 /**
@@ -141,6 +146,14 @@ export function heldByStartDate(task: Task, tasks: readonly Task[], projectStart
     const end = tasks.find((t) => t.id === id)?.scheduled_end;
     return !end || end < day;
   });
+}
+
+/**
+ * Open, without subtasks, and ending before `today` (the project's `today`, from the server).
+ * The same rule as the dashboard's count. A parent isn't marked: its subtasks are.
+ */
+export function isOverdue(task: Task, today: string): boolean {
+  return task.status !== "done" && task.subtasks_total === 0 && task.scheduled_end !== null && task.scheduled_end < today;
 }
 
 // ---- estimates ----
@@ -183,7 +196,8 @@ export interface TaskSort {
 
 export interface TaskFilters {
   text: string;
-  status: TaskStatus | "";
+  /** "overdue" keeps open tasks that ended before today (`isOverdue()`). */
+  status: TaskStatus | "overdue" | "";
   /** A user id, "none" for unassigned, or "" for anyone. */
   owner: string;
   priority: Priority | "";
@@ -199,10 +213,12 @@ function normalise(text: string): string {
   return stripAccents(text).toLowerCase().trim();
 }
 
-function matches(task: Task, filters: TaskFilters): boolean {
+function matches(task: Task, filters: TaskFilters, today: string): boolean {
   const text = normalise(filters.text);
   if (text && !normalise(task.title).includes(text) && !task.key.toLowerCase().includes(text)) return false;
-  if (filters.status && task.status !== filters.status) return false;
+  if (filters.status === "overdue") {
+    if (!isOverdue(task, today)) return false;
+  } else if (filters.status && task.status !== filters.status) return false;
   if (filters.priority && task.priority !== filters.priority) return false;
   if (filters.owner === "none") return task.owner === null;
   return !filters.owner || task.owner?.user_id === filters.owner;
@@ -254,12 +270,16 @@ export interface TaskRow {
   dimmed: boolean;
 }
 
-/** Top-level tasks, each followed by its subtasks. Sorting applies within each level. */
+/**
+ * Top-level tasks, each followed by its subtasks. Sorting applies within each level.
+ * `today` (the project's) is only needed for the Overdue filter.
+ */
 export function buildRows(
   tasks: readonly Task[],
   sort: TaskSort,
   filters: TaskFilters,
   hoursPerDay: number,
+  today = "",
 ): TaskRow[] {
   const byOrder = comparator(sort, tasks, hoursPerDay);
   const ids = new Set(tasks.map((t) => t.id));
@@ -268,9 +288,9 @@ export function buildRows(
   const rows: TaskRow[] = [];
   for (const task of top) {
     const subs = subtasksOf(task, tasks)
-      .filter((t) => matches(t, filters))
+      .filter((t) => matches(t, filters, today))
       .sort(byOrder);
-    const own = matches(task, filters);
+    const own = matches(task, filters, today);
     if (!own && subs.length === 0) continue;
     rows.push({ task, isSubtask: false, dimmed: !own });
     rows.push(...subs.map((t) => ({ task: t, isSubtask: true, dimmed: false })));

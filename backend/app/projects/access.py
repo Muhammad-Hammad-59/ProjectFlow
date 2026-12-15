@@ -88,6 +88,17 @@ def get_project(db: Session, caller: Membership, project_id: uuid.UUID) -> Proje
     return project
 
 
+def task_owners(db: Session, project: Project) -> dict[uuid.UUID, str]:
+    """{user id: name} of the people whose role in the project lets them own its tasks: its
+    managers and members. Admins have no project roles, so they aren't here; Workload and the
+    dashboard add anyone who owns a task in it."""
+    return {user_id: name for user_id, name, ws_role, role in db.execute(
+        select(User.id, User.full_name, Membership.role, ProjectMember.role)
+        .join(Membership, (Membership.user_id == User.id) & (Membership.workspace_id == project.workspace_id))
+        .join(ProjectMember, (ProjectMember.user_id == User.id) & (ProjectMember.project_id == project.id))
+    ) if effective_role(ws_role, role) in EDIT_TASKS.roles}
+
+
 def check_role(db: Session, caller: Membership, project: Project, allowed: Allowed) -> str:
     """For reads only some roles may make, such as previews: the same check as the matching
     write, without its locks. Load the project with `get_project()` first. 403 if not allowed."""

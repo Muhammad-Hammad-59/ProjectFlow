@@ -3,7 +3,7 @@
 import { CornerDownRight } from "lucide-react";
 
 import { Avatar } from "@/components/ui/avatar-stack";
-import { CriticalLabel, MilestoneIcon, ScheduleDay } from "@/components/task-schedule";
+import { CriticalLabel, MilestoneIcon, OverdueLabel, ScheduleDay } from "@/components/task-schedule";
 import { PriorityBadge } from "@/components/ui/badge";
 import type { Task } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
@@ -21,13 +21,14 @@ export const GLOW_CLASS: Record<CardGlow, string> = {
 
 /**
  * One task: key, priority, title, its parent if it's a subtask, owner, progress, estimate, end
- * date and critical mark.
+ * date, and the critical and overdue marks. `overdue` comes from `isOverdue()` with the project's today.
  * Selecting the title calls `onOpen`. `handle` is the drag handle, for people who can move it.
  */
 export function TaskCard({
   task,
   parentTitle,
   estimate,
+  overdue = false,
   handle,
   onOpen,
   className,
@@ -36,6 +37,7 @@ export function TaskCard({
   parentTitle?: string;
   /** Already formatted, such as "3 days"; left out when there isn't one. */
   estimate?: string;
+  overdue?: boolean;
   handle?: React.ReactNode;
   onOpen?: () => void;
   className?: string;
@@ -48,6 +50,7 @@ export function TaskCard({
           {task.key}
         </span>
         {task.is_critical && <CriticalLabel />}
+        {overdue && <OverdueLabel />}
         <PriorityBadge priority={task.priority} className="ml-auto" />
       </div>
       <h3 className="flex items-start gap-1.5 text-sm leading-snug font-semibold">

@@ -1,8 +1,8 @@
 "use client";
 
-// Tabs that switch between a project's Overview and its views.
+// Tabs that switch between a project's Overview, its views and its Activity.
 
-import { CalendarRange, Info, List, SquareKanban, Users } from "lucide-react";
+import { CalendarRange, History, Info, List, SquareKanban, Users } from "lucide-react";
 
 import { NavTabs } from "@/components/nav-tabs";
 
@@ -21,6 +21,7 @@ export function ProjectViewTabs({ urlId }: { urlId: string }) {
         { href: `${base}/list`, label: "List", icon: List },
         { href: `${base}/timeline`, label: "Timeline", icon: CalendarRange },
         { href: `${base}/workload`, label: "Workload", icon: Users },
+        { href: `${base}/activity`, label: "Activity", icon: History },
       ]}
     />
   );

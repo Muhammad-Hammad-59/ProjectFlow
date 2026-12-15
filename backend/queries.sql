@@ -27,19 +27,23 @@ SELECT t.owner_id, t.id, t.estimate, t.estimate_unit, t.scheduled_start, t.sched
    AND t.scheduled_start <= :to AND t.scheduled_end >= :from;
 
 -- 4. Dashboard: % done, overdue, tasks per person  (tasks_open_by_end_idx)
+--    Leaf tasks, milestones included. :today is the date in the workspace's time zone
+--    (local_today() in app/scheduling), never current_date.
 SELECT count(*) FILTER (WHERE status = 'done')                       AS done,
        count(*)                                                      AS total,
-       round(100.0 * count(*) FILTER (WHERE status = 'done') / NULLIF(count(*), 0), 1) AS pct_done,
-       count(*) FILTER (WHERE status <> 'done' AND scheduled_end < current_date) AS overdue
+       count(*) FILTER (WHERE status <> 'done' AND scheduled_end < :today) AS overdue
   FROM tasks
- WHERE project_id = :project AND deleted_at IS NULL AND kind = 'task'
+ WHERE project_id = :project AND deleted_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = tasks.id AND c.deleted_at IS NULL);
 
-SELECT u.id, u.full_name, count(t.id) AS open_tasks
-  FROM tasks t JOIN users u ON u.id = t.owner_id
- WHERE t.project_id = :project AND t.deleted_at IS NULL AND t.status <> 'done'
- GROUP BY u.id, u.full_name
- ORDER BY open_tasks DESC;
+SELECT t.owner_id,
+       count(*) FILTER (WHERE t.status <> 'done')                          AS open_tasks,
+       count(*) FILTER (WHERE t.status <> 'done' AND t.scheduled_end < :today) AS overdue,
+       count(*) FILTER (WHERE t.status = 'done')                           AS done
+  FROM tasks t
+ WHERE t.project_id = :project AND t.deleted_at IS NULL
+   AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = t.id AND c.deleted_at IS NULL)
+ GROUP BY t.owner_id;
 
 -- 5. Parent progress from subtasks  (tasks_parent_idx)
 SELECT p.id,

@@ -1,7 +1,7 @@
 // Small pieces that show a task's calculated schedule: dates, slack, the critical mark and the
 // milestone diamond. The List, the task panel and the Board cards share them.
 
-import { Diamond } from "lucide-react";
+import { Clock, Diamond } from "lucide-react";
 
 import type { Task } from "@/lib/tasks";
 import { cn } from "@/lib/utils";
@@ -34,6 +34,22 @@ export function CriticalLabel({ className }: { className?: string }) {
       )}
     >
       Critical
+    </span>
+  );
+}
+
+/** Past its end and not Done (`isOverdue()`). A word and an icon, never colour alone. */
+export function OverdueLabel({ className }: { className?: string }) {
+  return (
+    <span
+      title="Not done, and its end date has passed"
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full bg-warning-soft px-2 text-xs font-medium whitespace-nowrap text-warning",
+        className,
+      )}
+    >
+      <Clock aria-hidden="true" className="size-3" />
+      Overdue
     </span>
   );
 }
