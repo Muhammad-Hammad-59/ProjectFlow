@@ -531,7 +531,8 @@ CREATE TABLE notifications (
     created_at    timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT notifications_type_valid CHECK (type IN (
         'task_assigned', 'mentioned', 'predecessor_late', 'task_overdue',
-        'project_late', 'invited', 'role_changed'))
+        'project_late', 'invited', 'role_changed',
+        'task_moved', 'invite_accepted'))  -- the last two since migration 0006
 );
 CREATE INDEX notifications_inbox_idx  ON notifications (recipient_id, created_at DESC);
 CREATE INDEX notifications_unread_idx ON notifications (recipient_id) WHERE read_at IS NULL;

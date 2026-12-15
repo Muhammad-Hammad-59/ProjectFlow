@@ -45,7 +45,7 @@ ESTIMATE_UNITS = ("hours", "days")
 SPRINT_STATUSES = ("planned", "active", "completed")
 NOTIFICATION_TYPES = (
     "task_assigned", "mentioned", "predecessor_late", "task_overdue",
-    "project_late", "invited", "role_changed",
+    "project_late", "invited", "role_changed", "task_moved", "invite_accepted",
 )
 ENTITY_TYPES = (
     "workspace", "membership", "invitation", "holiday", "project", "sprint",

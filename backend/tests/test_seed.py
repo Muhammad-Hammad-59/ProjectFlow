@@ -10,6 +10,7 @@ from app.db.models import (
     ActivityLog,
     Dependency,
     Membership,
+    Notification,
     Project,
     ProjectMember,
     Task,
@@ -17,6 +18,7 @@ from app.db.models import (
     Workspace,
 )
 from app.db.session import SessionLocal
+from app.notifications.late import check_late
 from app.workload.schemas import WorkloadQuery
 from app.workload.service import workload
 from scripts import seed
@@ -102,6 +104,15 @@ def test_creates_the_demo_and_logs_it(demo):
         over = [(r.full_name, c.day, c.hours) for r in load.people for c in r.cells if c.over]
         omar = db.scalar(select(User.full_name).where(User.email == seed.email("omar")))
         assert over == [(omar, dt.date(2026, 12, 10), 16)]
+
+        # The first late check tells Priya that Test waits for the late hero section and footer.
+        check_late(db, dt.datetime(2026, 12, 15, 9, tzinfo=dt.UTC))
+        late = db.execute(select(User.email, Task.title, Notification.data["due"].astext)
+                          .join(User, User.id == Notification.recipient_id)
+                          .join(Task, Task.id == Notification.task_id)
+                          .where(Notification.workspace_id == ws.id, Notification.type == "predecessor_late")).all()
+        assert sorted(late) == [(seed.email("priya"), "Test on mobile browsers", "2026-12-10")] * 2
+        db.rollback()
 
         logged = set(db.scalars(select(ActivityLog.entity_id)
                                 .where(ActivityLog.workspace_id == ws.id, ActivityLog.action == "created")))

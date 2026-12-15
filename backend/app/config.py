@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     # How long a workspace invite link works.
     invite_days: int = 7
+    # How often the API runs the daily late check (app/notifications/late.py). 0 turns it
+    # off, for tests and for a server that runs `scripts.late_check` on a schedule instead.
+    late_check_minutes: int = 60
 
 
 @lru_cache

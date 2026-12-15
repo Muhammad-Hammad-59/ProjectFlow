@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from app.db.activity import apply_changes, json_safe, log_activity
 from app.db.errors import flush_or_conflict
 from app.db.models import Membership, Project, Task, User
+from app.notifications.send import notify
 from app.projects.access import (
     EDIT_TASKS,
     LockedProject,
@@ -213,6 +214,14 @@ def _log(
                  project_id=task.project_id, task_id=task.id, request_id=request_id)
 
 
+def _notify_owner(db: Session, actor: User, task: Task) -> None:
+    """Tell a task's new owner, after the change's other writes. Unassigning tells nobody, and
+    neither does assigning yourself (`notify()` drops the actor)."""
+    if task.owner_id is not None:
+        notify(db, workspace_id=task.workspace_id, recipients=[task.owner_id], type="task_assigned",
+               actor=actor, project_id=task.project_id, task_id=task.id)
+
+
 def _set_related_status(db: Session, actor: User, tasks: Sequence[Task], new: str) -> uuid.UUID:
     """Change the status of other tasks in the family, and log them. Returns the `request_id`
     to use for the main change too."""
@@ -302,6 +311,7 @@ def create_task(
     _log(db, actor, task, "created", {f: json_safe(getattr(task, f)) for f in fields}, request_id)
     db.flush()
     recalculate(db, actor, project, request_id=request_id)
+    _notify_owner(db, actor, task)
     return project, task
 
 
@@ -337,6 +347,8 @@ def update_task(
         db.flush()
         if moves_dates:
             recalculate(db, actor, project, request_id=request_id)
+        if "owner_id" in changes:
+            _notify_owner(db, actor, task)
     return project, task
 
 

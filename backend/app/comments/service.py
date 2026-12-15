@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.comments.schemas import CommentCreate, CommentOut, CommentPersonOut, CommentUpdate
 from app.db.activity import log_activity
 from app.db.models import Comment, CommentMention, Membership, Project, Task, User
+from app.notifications.send import notify
 from app.projects.access import EDIT_TASKS, LockedProject, effective_role, lock_project, saved_role
 from app.projects.service import require_active
 from app.tasks.reading import get_task
@@ -138,6 +139,13 @@ def _log(db: Session, actor: User, task: Task, comment: Comment, action: str, ch
                  project_id=task.project_id, task_id=task.id)
 
 
+def _notify_mentioned(db: Session, actor: User, task: Task, comment: Comment, ids: Sequence[uuid.UUID]) -> None:
+    """Tell people newly mentioned. The key is the comment, so someone whose mention is removed
+    and added back isn't told twice. Mentioning yourself tells nobody."""
+    notify(db, workspace_id=task.workspace_id, recipients=ids, type="mentioned", actor=actor,
+           project_id=task.project_id, task_id=task.id, comment_id=comment.id, dedupe_key=f"mention:{comment.id}")
+
+
 def _ids(ids: Sequence[uuid.UUID]) -> list[str]:
     return [str(u) for u in ids]
 
@@ -154,6 +162,7 @@ def create_comment(
     _set_mentions(db, comment, [], ids)
     _log(db, actor, task, comment, "created", {"mentions": {"old": [], "new": _ids(ids)}})
     db.flush()
+    _notify_mentioned(db, actor, task, comment, ids)
     return locked, comment
 
 
@@ -178,6 +187,7 @@ def update_comment(
         changes["mentions"] = {"old": _ids(old), "new": _ids(ids)}
     _log(db, actor, task, comment, "updated", changes)
     db.flush()
+    _notify_mentioned(db, actor, task, comment, sorted(set(ids) - set(old), key=str))
     return locked, comment
 
 

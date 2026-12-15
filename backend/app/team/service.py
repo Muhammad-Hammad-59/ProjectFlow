@@ -18,6 +18,7 @@ from app.config import get_settings
 from app.db.activity import log_activity
 from app.db.errors import flush_or_conflict
 from app.db.models import Invitation, Membership, User, Workspace
+from app.notifications.send import notify
 from app.projects import access
 from app.team.schemas import (
     InvitationCreated,
@@ -80,6 +81,9 @@ def change_role(db: Session, actor: User, ws_id: uuid.UUID, user_id: uuid.UUID, 
         flush_or_conflict(db, LAST_ADMIN)
         log_activity(db, ws_id, actor, "membership", user_id, "updated", {"role": {"old": old, "new": role}},
                      request_id=request_id)
+        # One notification for the workspace role. Project roles it changed aren't told one by one.
+        notify(db, workspace_id=ws_id, recipients=[user_id], type="role_changed", actor=actor,
+               data={"old": old, "new": role})
     return _member_out(m, db.get(User, user_id))
 
 
@@ -260,4 +264,8 @@ def accept(db: Session, user: User, token: str) -> WorkspaceOut:
                  {"role": inv.role, "invitation_id": str(inv.id)})
     # The check above can lose a race with a second invite accepted at the same moment.
     flush_or_conflict(db, {"memberships_pkey": ALREADY_MEMBER})
+    # Tell whoever sent it, if they're still in the workspace (they can't open it otherwise).
+    if inv.invited_by is not None and db.get(Membership, (inv.workspace_id, inv.invited_by)) is not None:
+        notify(db, workspace_id=inv.workspace_id, recipients=[inv.invited_by], type="invite_accepted",
+               actor=user, data={"role": inv.role}, dedupe_key=f"invite:{inv.id}")
     return workspaces_service.to_out(db.get(Workspace, inv.workspace_id), inv.role)

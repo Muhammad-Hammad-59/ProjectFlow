@@ -61,12 +61,13 @@ export interface TaskPanelProps {
   onRefused: (err: unknown) => void;
   /** The open task was deleted. Close the panel, then reload. */
   onDeleted: (message: string) => void;
-  /** The field to start in, such as the owner when reassigning from the Workload. Ignored if
-   * the task doesn't show it (a viewer, or a parent's start date). */
+  /** The field to start in, such as the owner when reassigning from the Workload, or the
+   * comments when opened from a mention. Ignored if the task doesn't show it (a viewer, or a
+   * parent's start date). */
   focus?: PanelFocus | null;
 }
 
-export type PanelFocus = "owner" | "start";
+export type PanelFocus = "owner" | "start" | "comments";
 
 export function TaskPanel({ task, focus, ...props }: TaskPanelProps) {
   // The open form says whether it can close: it may have unsaved changes or a save running.
@@ -430,7 +431,7 @@ function PanelBody({
             milestoneAllowed={!live.parent_id && subtasks.length === 0}
             startAllowed={subtasks.length === 0}
             startNote={startNote}
-            focusField={focus}
+            focusField={focus === "comments" ? null : focus}
           />
           <div className="flex flex-wrap gap-2">
             <Button type="submit" disabled={!dirty || busy}>

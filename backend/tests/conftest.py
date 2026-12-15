@@ -27,6 +27,9 @@ if (_dev.host, _dev.port, _dev.database) == (_test.host, _test.port, _test.datab
     )
 
 os.environ["DATABASE_URL"] = _settings.test_database_url
+# Every TestClient starts the app. Its hourly late check would send notifications about other
+# tests' data, so tests run the check themselves.
+os.environ["LATE_CHECK_MINUTES"] = "0"
 get_settings.cache_clear()
 
 # Shared API fixtures. pytest loads them after this file has run, so the app they import

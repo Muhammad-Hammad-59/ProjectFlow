@@ -24,6 +24,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from app.db.activity import json_safe, log_activity
 from app.db.models import Dependency, Holiday, Project, Task, User, Workspace
+from app.notifications.send import notify
 from app.scheduling.schemas import MovedTaskOut, PreviewOut
 from engine import (
     Calendar,
@@ -225,6 +226,7 @@ def recalculate(
     The caller must hold the project's lock and `lock_schedule()` for it, and flush its own
     changes first. Logs one `rescheduled` row per task whose start or end moved, with the
     request_id of the change that caused it. Slack and critical flags aren't logged.
+    Tells the owners of open tasks that moved, one notification each (`_notify_moved()`).
     """
     tasks = list(db.scalars(select(Task).where(Task.project_id == project.id, Task.deleted_at.is_(None))
                             .order_by(Task.id)))
@@ -232,13 +234,15 @@ def recalculate(
                        .where(Dependency.project_id == project.id)).all()
     result = plan(project, tasks, links, cal or load_calendar(db, project.workspace_id))
 
-    rows = []
+    rows, moved = [], []
     for t in tasks:
         s = result.tasks[t.id]
         new = dict(zip(DATE_FIELDS, (s.start, s.end, s.slack, s.is_critical), strict=True))
         if all(getattr(t, f) == v for f, v in new.items()):
             continue
         if (t.scheduled_start, t.scheduled_end) != (s.start, s.end):
+            if t.scheduled_start is not None and t.status != "done" and t.owner_id is not None:
+                moved.append((t, t.scheduled_start, t.scheduled_end))  # a new task isn't "moved"
             log_activity(db, t.workspace_id, actor, "task", t.id, "rescheduled", {
                 f: {"old": json_safe(getattr(t, f)), "new": json_safe(new[f])}
                 for f in ("scheduled_start", "scheduled_end")
@@ -257,7 +261,25 @@ def recalculate(
                .values(projected_end_date=result.project_end, scheduled_at=now))
     set_committed_value(project, "projected_end_date", result.project_end)
     set_committed_value(project, "scheduled_at", now)
+    _notify_moved(db, actor, project, moved)
     db.flush()
+
+
+def _notify_moved(db: Session, actor: User, project: Project, moved: list[tuple[Task, date, date]]) -> None:
+    """One notification per owner, so a slip that moves a dozen of someone's tasks doesn't
+    bury their other notifications. It names their first task by number, with its old and new
+    dates, and how many moved. The actor isn't told about their own change."""
+    by_owner: dict[uuid.UUID, list[tuple[Task, date, date]]] = defaultdict(list)
+    for item in moved:
+        by_owner[item[0].owner_id].append(item)
+    for owner, items in by_owner.items():
+        task, old_start, old_end = min(items, key=lambda item: item[0].number)
+        notify(db, workspace_id=project.workspace_id, recipients=[owner], type="task_moved", actor=actor,
+               project_id=project.id, task_id=task.id, data={
+                   "count": len(items),
+                   "old_start": old_start.isoformat(), "new_start": task.scheduled_start.isoformat(),
+                   "old_end": old_end.isoformat(), "new_end": task.scheduled_end.isoformat(),
+               })
 
 
 # ---------- previews and checks ----------

@@ -177,6 +177,8 @@ def seed(db: Session, password: str) -> Seeded:
     # Links join tasks without subtasks, so the build waits through its subtasks, not the parent.
     for part in (header, hero, footer, notes):
         b.waits(web, "omar", part, design)
+    # The hero section (Omar) and footer end Thu 10 Dec and aren't done, so from 11 Dec the daily
+    # late check tells Priya that Test waits for late work: the bell's demo.
     b.waits(web, "priya", test, header, hero, footer)
     b.waits(web, "priya", launch, test, notes)
     # Inside its slack, so it shows a pin on the timeline without moving the end.

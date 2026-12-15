@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.db.activity import apply_changes, log_activity
 from app.db.errors import flush_or_conflict
 from app.db.models import Membership, Project, ProjectMember, Task, User
+from app.notifications.send import notify
 from app.workspaces.deps import require_editor, require_member
 from app.workspaces.service import lock_memberships
 
@@ -206,6 +207,10 @@ def set_project_role(db: Session, actor: User, project: Project, user_id: uuid.U
     _log_role(db, actor, ws_id, project.id, user_id, old, role, request_id)
     if role == "viewer":
         _unassign_tasks(db, actor, ws_id, user_id, request_id, project.id)
+    # Only this function tells people about a project role. limit_to_viewer() and
+    # remove_access() run because of a workspace change, which sends its own notification.
+    notify(db, workspace_id=ws_id, recipients=[user_id], type="role_changed", actor=actor,
+           project_id=project.id, data={"old": old, "new": role})
     db.flush()
 
 

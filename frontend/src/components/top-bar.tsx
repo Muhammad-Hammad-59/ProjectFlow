@@ -1,18 +1,19 @@
 "use client";
 
-// Top bar of the app shell: logo, theme toggle, your avatar and log out.
+// Top bar of the app shell: logo, notifications, theme toggle, your avatar and log out.
 
 import Link from "next/link";
-import { Bell, LogOut, Search } from "lucide-react";
+import { LogOut, Search } from "lucide-react";
 
 import { Logo } from "@/components/logo";
+import { NotificationBell } from "@/components/notification-bell";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Avatar } from "@/components/ui/avatar-stack";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
 
 export function TopBar() {
-  const { user, logout } = useAuth();
+  const { user, workspace, logout } = useAuth();
 
   return (
     <header className="flex h-16 shrink-0 items-center justify-between gap-4 px-5">
@@ -29,9 +30,7 @@ export function TopBar() {
             className="h-9 w-64 rounded-full border border-border bg-subtle pr-3 pl-9 text-sm text-foreground"
           />
         </label>
-        <Button variant="outline" size="icon" className="border-border bg-subtle" aria-label="Notifications">
-          <Bell />
-        </Button>
+        {workspace && <NotificationBell key={workspace.id} workspaceId={workspace.id} />}
         <ThemeToggle />
         <Avatar name={user.full_name} className="ring-0" />
         <Button variant="ghost" size="icon" aria-label="Log out" title="Log out" onClick={logout}>

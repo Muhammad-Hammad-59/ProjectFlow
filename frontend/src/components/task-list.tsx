@@ -4,7 +4,8 @@
 // calculated dates and slack. Editors can create tasks and change their status in each row.
 
 import { ArrowDown, ArrowUp, ArrowUpDown, CornerDownRight, Plus } from "lucide-react";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 
 import { EmptyState } from "@/components/empty-state";
 import { LoadError } from "@/components/load-error";
@@ -51,11 +52,37 @@ const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "slack", label: "Slack" },
 ];
 
-export function TaskList() {
+/** A task to open from a link, such as a notification. */
+export interface TaskLink {
+  task: string;
+  comments: boolean; // start at the comments (a mention)
+}
+
+export function TaskList({ link = null }: { link?: TaskLink | null }) {
   const ws = useWorkspace();
   const { project } = useProject();
+  const router = useRouter();
   const view = useTaskView();
-  const { tasks, failure, reload, editable, openPanel, openNew, refused, saved } = view;
+  const { tasks, failure, reload, editable, openPanel, openNew, refused, saved, setNotice } = view;
+
+  // ---- a linked task ----
+
+  // Opens once the tasks have loaded. Then the address drops `?task=`, so opening the same
+  // link again (the panel closed meanwhile) changes the address and opens it again.
+  const handled = useRef<string | null>(null);
+  const linkKey = link ? `${link.task}:${link.comments}` : null;
+  const loaded = tasks !== null;
+  useEffect(() => {
+    if (!link) {
+      handled.current = null;
+      return;
+    }
+    if (!loaded || handled.current === linkKey) return;
+    handled.current = linkKey;
+    if (tasks?.some((t) => t.id === link.task)) openPanel(link.task, link.comments ? "comments" : null);
+    else setNotice("That task was deleted, or you can no longer see it.");
+    router.replace(`/projects/${encodeURIComponent(project.id)}/list`, { scroll: false });
+  }, [link, linkKey, loaded, tasks, openPanel, setNotice, router, project.id]);
 
   // Sorting and filters are kept while the page is hidden.
   const [sort, setSort] = useState<TaskSort>({ key: "key", descending: false });

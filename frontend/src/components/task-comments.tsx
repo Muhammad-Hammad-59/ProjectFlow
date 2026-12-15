@@ -182,7 +182,8 @@ export function TaskComments({ task, onRefused, onDraftChange }: TaskCommentsPro
 
   return (
     <section aria-labelledby="tp-comments" className="flex flex-col gap-3 border-t border-border pt-5">
-      <h3 id="tp-comments" className="text-[13px] font-medium">
+      {/* Focusable, so a mention's notification can open the panel here (PanelFocus "comments"). */}
+      <h3 id="tp-comments" tabIndex={-1} className="text-[13px] font-medium outline-none">
         Comments
         {comments && comments.length > 0 && (
           <span className="ml-2 text-xs font-normal text-muted-foreground">{comments.length}</span>

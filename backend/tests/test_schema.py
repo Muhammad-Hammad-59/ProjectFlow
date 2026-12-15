@@ -655,3 +655,13 @@ def test_notification_dedupe(world):
     db.execute(sql, (ws, admin, p))
     with pytest.raises(psycopg.errors.UniqueViolation):
         db.execute(sql, (ws, admin, p))
+
+
+def test_notification_types(world):
+    """Migration 0006 added task_moved and invite_accepted; unknown types are still refused."""
+    db, admin, ws, _ = world
+    sql = "INSERT INTO notifications (workspace_id, recipient_id, type) VALUES (%s, %s, %s)"
+    for kind in ("task_moved", "invite_accepted"):
+        db.execute(sql, (ws, admin, kind))
+    with pytest.raises(psycopg.errors.CheckViolation):
+        db.execute(sql, (ws, admin, "task_exploded"))
