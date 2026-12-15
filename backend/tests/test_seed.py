@@ -17,6 +17,8 @@ from app.db.models import (
     Workspace,
 )
 from app.db.session import SessionLocal
+from app.workload.schemas import WorkloadQuery
+from app.workload.service import workload
 from scripts import seed
 from tests.api_fixtures import PASSWORD
 
@@ -92,6 +94,14 @@ def test_creates_the_demo_and_logs_it(demo):
         assert web.projected_end_date == launch.scheduled_end > web.target_end_date
         held = [t for t in tasks if t.start_no_earlier_than]
         assert [(t.title, t.scheduled_start) for t in held] == [("Set up analytics", dt.date(2026, 12, 10))]
+
+        # Omar's hero section and launch notes overlap on Thu 10 Dec: the Workload's red day.
+        admin = db.scalar(select(Membership).join(User, User.id == Membership.user_id)
+                          .where(Membership.workspace_id == ws.id, User.email == seed.email("admin")))
+        load = workload(db, admin, web.id, WorkloadQuery(start=dt.date(2026, 12, 7), end=dt.date(2026, 12, 20)))
+        over = [(r.full_name, c.day, c.hours) for r in load.people for c in r.cells if c.over]
+        omar = db.scalar(select(User.full_name).where(User.email == seed.email("omar")))
+        assert over == [(omar, dt.date(2026, 12, 10), 16)]
 
         logged = set(db.scalars(select(ActivityLog.entity_id)
                                 .where(ActivityLog.workspace_id == ws.id, ActivityLog.action == "created")))

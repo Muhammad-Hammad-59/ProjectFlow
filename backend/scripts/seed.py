@@ -169,6 +169,7 @@ def seed(db: Session, password: str) -> Seeded:
     hero = b.task(web, "omar", "Hero section", owner="omar", parent=build, status="in_review",
                   priority="high", estimate="8", unit="hours")
     footer = b.task(web, "omar", "Footer", owner="priya", parent=build, priority="low", estimate="4", unit="hours")
+    # With the hero section, 16 hours for Omar on Thu 10 Dec: the Workload's red day.
     notes = b.task(web, "omar", "Write the launch notes", owner="omar", priority="low", estimate="2")
     test = b.task(web, "priya", "Test on mobile browsers", owner="priya", estimate="2")
     analytics = b.task(web, "priya", "Set up analytics", priority="low", estimate="4", unit="hours")  # nobody owns it

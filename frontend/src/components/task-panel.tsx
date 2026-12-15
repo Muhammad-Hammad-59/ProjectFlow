@@ -61,9 +61,14 @@ export interface TaskPanelProps {
   onRefused: (err: unknown) => void;
   /** The open task was deleted. Close the panel, then reload. */
   onDeleted: (message: string) => void;
+  /** The field to start in, such as the owner when reassigning from the Workload. Ignored if
+   * the task doesn't show it (a viewer, or a parent's start date). */
+  focus?: PanelFocus | null;
 }
 
-export function TaskPanel({ task, ...props }: TaskPanelProps) {
+export type PanelFocus = "owner" | "start";
+
+export function TaskPanel({ task, focus, ...props }: TaskPanelProps) {
   // The open form says whether it can close: it may have unsaved changes or a save running.
   const canCloseRef = useRef<() => boolean>(() => true);
   return (
@@ -74,10 +79,16 @@ export function TaskPanel({ task, ...props }: TaskPanelProps) {
       }}
     >
       <DialogContent
+        // The ids come from TaskFields' "tp" prefix. A field that isn't there or isn't ready yet
+        // (the owner waits for the people) leaves the usual focus; TaskFields moves it when ready.
+        initialFocus={() => {
+          const field = focus ? (document.getElementById(`tp-${focus}`) as HTMLInputElement | null) : null;
+          return field && !field.disabled ? field : true;
+        }}
         className="top-0 right-0 left-auto flex h-dvh max-h-dvh w-full max-w-full translate-x-0 translate-y-0 flex-col gap-0 overflow-y-auto rounded-none p-0 sm:max-w-xl sm:rounded-l-2xl data-closed:slide-out-to-right data-closed:zoom-out-100 data-open:slide-in-from-right data-open:zoom-in-100"
       >
         {/* A new key for each task, so one task's form never shows another's values. */}
-        {task && <PanelBody key={task.id} task={task} canCloseRef={canCloseRef} {...props} />}
+        {task && <PanelBody key={task.id} task={task} focus={focus} canCloseRef={canCloseRef} {...props} />}
       </DialogContent>
     </Dialog>
   );
@@ -94,6 +105,7 @@ function PanelBody({
   onSaved,
   onRefused,
   onDeleted,
+  focus,
 }: Omit<TaskPanelProps, "task"> & { task: Task; canCloseRef: React.RefObject<() => boolean> }) {
   const ws = useWorkspace();
   const { project, reload: reloadProject } = useProject();
@@ -418,6 +430,7 @@ function PanelBody({
             milestoneAllowed={!live.parent_id && subtasks.length === 0}
             startAllowed={subtasks.length === 0}
             startNote={startNote}
+            focusField={focus}
           />
           <div className="flex flex-wrap gap-2">
             <Button type="submit" disabled={!dirty || busy}>

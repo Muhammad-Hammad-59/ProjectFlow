@@ -2,7 +2,7 @@
 
 // Task form fields shared by the New task form and the task panel, including the owner picker.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/form";
@@ -185,6 +185,8 @@ function useOwnerChoices(): OwnerChoices {
  * `milestoneAllowed` is false for subtasks and parents, which the server never lets be milestones.
  * `startAllowed` shows "Don't start before", for a saved task without subtasks; `startNote` adds
  * what the saved date is doing now.
+ * `focusField` is the field to start in (the Workload's Reassign and Move). The owner can only
+ * take focus once the people have loaded, so this waits until the field is enabled.
  */
 export function TaskFields({
   idPrefix,
@@ -196,6 +198,7 @@ export function TaskFields({
   milestoneAllowed = true,
   startAllowed = false,
   startNote,
+  focusField,
 }: {
   idPrefix: string;
   values: TaskValues;
@@ -206,8 +209,18 @@ export function TaskFields({
   milestoneAllowed?: boolean;
   startAllowed?: boolean;
   startNote?: string;
+  focusField?: "owner" | "start" | null;
 }) {
   const { choices, error, retry } = useOwnerChoices();
+  const focused = useRef(false); // only once, so it never pulls focus back later
+  useEffect(() => {
+    if (!focusField || focused.current) return;
+    const field = document.getElementById(`${idPrefix}-${focusField}`) as HTMLInputElement | HTMLSelectElement | null;
+    if (field && !field.disabled) {
+      field.focus();
+      focused.current = true;
+    }
+  }, [focusField, idPrefix, choices, disabled]);
   const set = <K extends keyof TaskValues>(key: K, value: TaskValues[K]) => onChange({ ...values, [key]: value });
   const id = (name: string) => `${idPrefix}-${name}`;
   const listed = choices?.some((c) => c.user_id === current?.user_id);

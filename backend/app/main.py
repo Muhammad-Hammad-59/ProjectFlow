@@ -17,6 +17,7 @@ from app.scheduling.router import router as scheduling_router
 from app.tasks.router import router as tasks_router
 from app.team.router import public as invitations_router
 from app.team.router import router as team_router
+from app.workload.router import router as workload_router
 from app.workspaces.router import router as workspaces_router
 
 app = FastAPI(title="ProjectFlow")
@@ -28,6 +29,7 @@ app.include_router(projects_router)
 app.include_router(tasks_router)
 app.include_router(comments_router)
 app.include_router(scheduling_router)
+app.include_router(workload_router)
 
 
 @app.get("/health")

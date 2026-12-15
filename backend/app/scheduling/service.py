@@ -31,6 +31,7 @@ from engine import (
     Link,
     TaskSchedule,
     schedule,
+    spread_hours,
     summarize,
     working_days_between,
 )
@@ -62,6 +63,13 @@ def duration(task: "Task | PlanTask", hours_per_day: Decimal) -> int:
         return 0
     days = task.estimate if task.estimate_unit == "days" else task.estimate / hours_per_day
     return max(1, math.ceil(days))
+
+
+def daily_hours(task: Task, cal: WorkCalendar) -> dict[date, Decimal]:
+    """A scheduled task's hours on each working day from its saved start to end, shared evenly.
+    A days estimate counts `hours_per_day` per day; no estimate gives 0 on each day."""
+    hours = task.estimate if task.estimate_unit == "hours" else task.estimate * cal.hours_per_day
+    return spread_hours(task.scheduled_start, task.scheduled_end, hours, cal.calendar)
 
 
 # ---------- locks ----------

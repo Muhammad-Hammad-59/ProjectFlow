@@ -1,13 +1,13 @@
 "use client";
 
-// What the List and Board share: the tasks, the New task form, the task panel, the close-subtasks
+// What the List, Board, Timeline and Workload share: the tasks, the New task form, the task panel, the close-subtasks
 // question, messages, and what happens when the page is hidden.
 
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { ConfirmDialog, type ConfirmRequest } from "@/components/confirm-dialog";
 import { TaskFormDialog } from "@/components/task-form-dialog";
-import { TaskPanel } from "@/components/task-panel";
+import { TaskPanel, type PanelFocus } from "@/components/task-panel";
 import { Button } from "@/components/ui/button";
 import { FormAlert } from "@/components/ui/form";
 import { ApiError } from "@/lib/api";
@@ -43,6 +43,7 @@ export function useTaskView() {
   const [done, setDone] = useState(""); // read out by screen readers
   const [notice, setNotice] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null); // the task in the panel
+  const [focus, setFocus] = useState<PanelFocus | null>(null); // the field the panel starts in
   const [hides, setHides] = useState(0); // how many times this page has been hidden
 
   // Don't show old messages or open dialogs when the page is shown again. Unsaved changes in
@@ -76,8 +77,9 @@ export function useTaskView() {
     setDone("");
   }
 
-  function openPanel(id: string) {
+  function openPanel(id: string, field: PanelFocus | null = null) {
     setNotice(null);
+    setFocus(field);
     setOpenId(id);
     reload(); // so the panel starts from the latest version
   }
@@ -161,8 +163,9 @@ export function useTaskView() {
       <TaskPanel
         task={openTask}
         tasks={tasks ?? []}
+        focus={focus}
         onClose={() => setOpenId(null)}
-        onOpen={openPanel}
+        onOpen={(id) => openPanel(id)}
         onSaved={saved}
         onRefused={refused}
         onDeleted={(message) => {

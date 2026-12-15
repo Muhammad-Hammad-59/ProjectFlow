@@ -7,6 +7,7 @@ from engine.graph import CycleError
 from engine.models import Link, ScheduleResult, Task, TaskSchedule
 from engine.scheduler import schedule
 from engine.summary import summarize, working_days_between
+from engine.workload import spread_hours
 
 __all__ = [
     "Calendar",
@@ -16,6 +17,7 @@ __all__ = [
     "Task",
     "TaskSchedule",
     "schedule",
+    "spread_hours",
     "summarize",
     "working_days_between",
 ]
